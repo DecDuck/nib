@@ -1,0 +1,44 @@
+diff --git a/src/vendor_probe.cpp b/src/vendor_probe.cpp
+index b974648..aaf3d8b 100644
+--- a/src/vendor_probe.cpp
++++ b/src/vendor_probe.cpp
+@@ -181,17 +181,32 @@ int initialize(FramebufferView *view) {
+ }
+ 
+ unsigned long swap(const QRect &rect, int content_type, int mode, bool complete) {
+-    using Swap = unsigned long (*)(void *, QRect, int, int, int);
+-    static Swap function = [] {
+-        auto resolved = reinterpret_cast<Swap>(dlsym(
++    // Firmware up to OS 3.26: swapBuffers(QRect, EPContentType, EPScreenMode, flags).
++    using Swap4 = unsigned long (*)(void *, QRect, int, int, int);
++    // Later firmware (observed on Codex Linux 6.0.112) dropped EPContentType:
++    // swapBuffers(QRect, EPScreenMode, flags). How colour vs mono is chosen on
++    // that firmware is not yet established; content_type is ignored there.
++    using Swap3 = unsigned long (*)(void *, QRect, int, int);
++    static Swap4 with_content = reinterpret_cast<Swap4>(dlsym(
++        RTLD_DEFAULT,
++        "_ZN13EPFramebuffer11swapBuffersE5QRect13EPContentType12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
++    static Swap3 without_content = [] {
++        if (with_content) return Swap3{nullptr};
++        auto resolved = reinterpret_cast<Swap3>(dlsym(
+             RTLD_DEFAULT,
+-            "_ZN13EPFramebuffer11swapBuffersE5QRect13EPContentType12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
+-        if (!resolved)
++            "_ZN13EPFramebuffer11swapBuffersE5QRect12EPScreenMode6QFlagsINS_10UpdateFlagEE"));
++        if (resolved)
++            std::fputs("quill: using swapBuffers(QRect, EPScreenMode, flags); content type ignored\n", stderr);
++        else
+             std::fputs("quill: EPFramebuffer::swapBuffers unavailable\n", stderr);
+         return resolved;
+     }();
+-    if (!function || !vendor_instance) return 0;
+-    return function(vendor_instance, rect, content_type, mode, complete ? 1 : 0);
++    if (!vendor_instance) return 0;
++    if (with_content)
++        return with_content(vendor_instance, rect, content_type, mode, complete ? 1 : 0);
++    if (without_content)
++        return without_content(vendor_instance, rect, mode, complete ? 1 : 0);
++    return 0;
+ }
+ 
+ } // namespace quill_vendor

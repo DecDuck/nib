@@ -1,0 +1,21 @@
+# reMarkable Paper Pro: NXP i.MX8M Mini, 4x Arm Cortex-A53 r0p4
+# (fp, asimd, aes, pmull, sha1, sha2, crc32). Applies to every profile when
+# building for the tablet; none of these flags add compile time.
+[target.aarch64-unknown-linux-gnu]
+# Debian/Ubuntu cross gcc. Override with CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER
+# (e.g. "$CC" from the reMarkable SDK environment).
+linker = "aarch64-linux-gnu-gcc"
+rustflags = [
+    # Enables the A53's ISA extensions and LLVM's A53 scheduling model.
+    "-C", "target-cpu=cortex-a53",
+    # Cortex-A53 r0p0-r0p4 errata (the Paper Pro is r0p4):
+    # 835769: multiply-accumulate right after a load/store can corrupt the
+    # result. LLVM pads those sequences (= clang -mfix-cortex-a53-835769).
+    # rustc flags the feature as unstable, which is a future-incompat warning
+    # on workspace crates. rust-lld (the default linker for this target) can't
+    # patch it at link time, and opting out of lld is nightly-only.
+    "-C", "target-feature=+fix-cortex-a53-835769",
+    # 843419: ADRP at the end of a 4 KiB page can compute a wrong address.
+    # Patched at link time; supported by both rust-lld and GNU ld.
+    "-C", "link-arg=-Wl,--fix-cortex-a53-843419",
+]

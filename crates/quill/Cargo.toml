@@ -1,0 +1,10 @@
+[package]
+name = "quill"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Safe Rust wrapper over quill's e-paper framebuffer and dirty-rect swaps"
+
+[dependencies]
+quill-sys.workspace = true

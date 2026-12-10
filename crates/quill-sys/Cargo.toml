@@ -1,0 +1,11 @@
+[package]
+name = "quill-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Raw FFI bindings to quill's C ABI (reMarkable Paper Pro e-paper takeover)"
+links = "quill"
+build = "build.rs"
+
+[dependencies]

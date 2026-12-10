@@ -1,0 +1,29 @@
+[package]
+name = "nib-tablet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "nib tablet UI: Slint on the reMarkable Paper Pro via quill, plus a desktop simulator"
+
+[features]
+default = ["simulator"]
+# Desktop window that shows the same BGRX framebuffer the panel would get.
+simulator = ["dep:minifb"]
+# Real panel via quill. Build for aarch64-unknown-linux-gnu with QUILL_LIB_DIR set.
+device = ["dep:quill", "dep:libc"]
+
+[dependencies]
+bytemuck = { workspace = true }
+slint = { workspace = true }
+minifb = { workspace = true, optional = true }
+quill = { workspace = true, optional = true }
+libc = { version = "0.2", optional = true }
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Not used directly: enables runtime dlopen of fontconfig in Slint's font stack,
+# so cross-builds need no target pkg-config. Keep in step with slint's fontique.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }

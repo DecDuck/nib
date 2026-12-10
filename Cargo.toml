@@ -4,6 +4,9 @@ members = [
     "crates/nib-server",
     "crates/nib-client",
     "crates/nib-e2e",
+    "crates/nib-tablet",
+    "crates/quill",
+    "crates/quill-sys",
 ]
 
 [workspace.package]
@@ -11,10 +14,24 @@ edition = "2024"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
 
+# The expensive optimisations are kept in release so dev builds stay fast.
+# Workspace-wide, because Cargo can only set lto per profile, not per package.
+[profile.release]
+opt-level = 3
+# Whole-program optimisation across all crates (Slint is a big part of the binary).
+lto = "fat"
+# One codegen unit: slower to build, but better inlining and smaller output.
+codegen-units = 1
+# Keeps the tablet binary small to copy and load.
+strip = "symbols"
+debug = false
+
 [workspace.dependencies]
 axum = { version = "0.8", features = ["json"] }
+bytemuck = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
+minifb = "0.29"
 oasgen = { version = "0.25", features = ["axum", "chrono", "uuid"] }
 prettyplease = "0.3"
 progenitor = "0.17"
@@ -22,9 +39,14 @@ progenitor-client = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Software renderer only: no winit/femtovg. Text via system fonts.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts"] }
+slint-build = "1.19"
 syn = "3"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 
 nib-server = { path = "crates/nib-server" }
 nib-client = { path = "crates/nib-client" }
+quill = { path = "crates/quill" }
+quill-sys = { path = "crates/quill-sys" }

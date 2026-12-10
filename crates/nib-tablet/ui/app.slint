@@ -1,0 +1,115 @@
+// nib tablet shell. Laid out in logical pixels (810x1080 at scale factor 2).
+// E-paper rules: no animations, no hover states, high contrast.
+
+export global Palette {
+    // Saturated colours read best on the Paper Pro's colour e-ink.
+    out property <[color]> accents: [#000000, #d32f2f, #f57c00, #fbc02d, #388e3c, #1976d2, #7b1fa2];
+    out property <color> ink: #000000;
+    out property <color> paper: #ffffff;
+    out property <color> muted: #707070;
+}
+
+component Swatch inherits Rectangle {
+    in property <color> fill;
+    in property <bool> selected;
+    callback clicked();
+    width: 80px;
+    height: 80px;
+    border-radius: 12px;
+    background: fill;
+    border-width: selected ? 6px : 2px;
+    border-color: selected && fill == Palette.ink ? Palette.muted : Palette.ink;
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component TapButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 88px;
+    width: 220px;
+    border-radius: 16px;
+    border-width: 3px;
+    border-color: Palette.ink;
+    background: touch.pressed ? Palette.ink : Palette.paper;
+    Text {
+        text: root.text;
+        font-size: 32px;
+        font-weight: 700;
+        color: touch.pressed ? Palette.paper : Palette.ink;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    in-out property <int> accent-index: 1;
+    in property <string> backend: "unknown";
+    callback clear-ink();
+
+    // Ink area in logical pixels, read by Rust to clip pen strokes.
+    out property <length> canvas-x: canvas.absolute-position.x + canvas.border-width;
+    out property <length> canvas-y: canvas.absolute-position.y + canvas.border-width;
+    out property <length> canvas-width: canvas.width - 2 * canvas.border-width;
+    out property <length> canvas-height: canvas.height - 2 * canvas.border-width;
+
+    property <color> accent: Palette.accents[root.accent-index];
+
+    background: Palette.paper;
+
+    VerticalLayout {
+        padding: 32px;
+        spacing: 24px;
+
+        HorizontalLayout {
+            spacing: 24px;
+            Text {
+                text: "nib";
+                font-size: 72px;
+                font-weight: 800;
+                color: root.accent;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "pen draws · touch taps · " + root.backend;
+                font-size: 24px;
+                color: Palette.muted;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 18px;
+            alignment: start;
+            for c[i] in Palette.accents: Swatch {
+                fill: c;
+                selected: i == root.accent-index;
+                clicked => { root.accent-index = i; }
+            }
+        }
+
+        canvas := Rectangle {
+            vertical-stretch: 1;
+            border-width: 3px;
+            border-color: root.accent;
+            background: Palette.paper;
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            TapButton {
+                text: "Clear";
+                clicked => { root.clear-ink(); }
+            }
+            Text {
+                text: "Eraser end erases";
+                font-size: 24px;
+                color: Palette.muted;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

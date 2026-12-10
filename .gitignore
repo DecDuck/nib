@@ -3,3 +3,6 @@
 *.pdb
 .DS_Store
 /openapi
+# Proprietary reMarkable / device-extracted binaries: never commit.
+libqsgepaper.so
+/vendor/
