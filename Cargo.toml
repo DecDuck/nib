@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nib-server",
+    "crates/nib-client",
+    "crates/nib-e2e",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+axum = { version = "0.8", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+oasgen = { version = "0.25", features = ["axum", "chrono", "uuid"] }
+prettyplease = "0.3"
+progenitor = "0.17"
+progenitor-client = "0.17"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+syn = "3"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+nib-server = { path = "crates/nib-server" }
+nib-client = { path = "crates/nib-client" }
