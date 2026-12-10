@@ -1,0 +1,123 @@
+// Quick actions: a card that drops from the top, from the status cluster on
+// shell pages or a swipe down from the top edge anywhere (apps included).
+//
+// Narrow and stacked: a 3x2 grid of icon-only tiles, then the frontlight and
+// one muted line each for battery and Wi-Fi.
+import { Net } from "data.slint";
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Card, LevelBar, BatteryGlyph } from "widgets.slint";
+
+global Quick {
+    out property <length> tile: 64px;
+    out property <length> tile-height: 56px;
+    out property <length> pad: 12px;
+    out property <length> gap: 8px;
+    out property <length> line: 22px;
+}
+
+component QuickTile inherits Rectangle {
+    in property <string> icon;
+    callback clicked();
+    width: Quick.tile;
+    height: Quick.tile-height;
+    border-radius: Theme.radius;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: Theme.paper;
+    Icon { name: root.icon; size: 26px; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+/// One status line: icon, text, optional muted trailing text. Tappable when
+/// it leads somewhere (`clicked`); the row is a full 44 px touch target.
+component StatusLine inherits Rectangle {
+    in property <string> text;
+    in property <string> trailing;
+    in property <bool> chevron;
+    callback clicked();
+    height: Theme.control;
+    TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        spacing: 8px;
+        @children
+        Text {
+            text: root.text;
+            font-size: Theme.font-small;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.trailing != "": Text {
+            text: root.trailing;
+            font-size: Theme.font-small;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+        if root.chevron: VerticalLayout { alignment: center; Icon { name: "chevron-right"; size: 16px; } }
+    }
+}
+
+export component QuickPanel inherits Card {
+    in property <int> battery-percent;
+    in property <bool> battery-charging;
+    in property <bool> battery-plugged;
+    in property <int> light-percent;
+    callback light-step(int);
+    callback light-set(int);
+    callback sleep-now();
+    callback full-refresh();
+    callback open-settings();
+    callback open-wifi();
+    callback open-battery();
+    callback go-home();
+    width: 3 * Quick.tile + 2 * Quick.gap + 2 * Quick.pad;
+    height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        padding: Quick.pad;
+        spacing: 10px;
+        GridLayout {
+            spacing: Quick.gap;
+            Row {
+                QuickTile { icon: "home"; clicked => { root.go-home(); } }
+                // No fill when on: the icon (and the line below) say so.
+                QuickTile { icon: Net.on ? "wifi" : "wifi-off"; clicked => { root.open-wifi(); } }
+                QuickTile { icon: "settings"; clicked => { root.open-settings(); } }
+            }
+            Row {
+                QuickTile { icon: "moon"; clicked => { root.sleep-now(); } }
+                QuickTile { icon: "refresh"; clicked => { root.full-refresh(); } }
+                QuickTile { icon: "rotate"; }
+            }
+        }
+
+        StatusLine {
+            text: "Light";
+            trailing: root.light-percent == 0 ? "Off" : root.light-percent + "%";
+            VerticalLayout { alignment: center; Icon { name: "sun"; size: 20px; } }
+        }
+        LevelBar {
+            value: root.light-percent;
+            step(d) => { root.light-step(d); }
+            set(v) => { root.light-set(v); }
+        }
+
+        Rectangle { height: 1px; background: Theme.line; }
+
+        StatusLine {
+            chevron: true;
+            clicked => { root.open-battery(); }
+            text: root.battery-percent + "%";
+            trailing: root.battery-charging ? "Charging" : root.battery-plugged ? "Plugged in" : "";
+            VerticalLayout { alignment: center; BatteryGlyph { percent: root.battery-percent; charging: root.battery-charging; } }
+        }
+        StatusLine {
+            chevron: true;
+            clicked => { root.open-wifi(); }
+            text: !Net.on ? "Wi-Fi off" : Net.state == "connected" ? Net.ssid : Net.state == "connecting" ? "Joining…" : "No network";
+            VerticalLayout { alignment: center; Icon { name: Net.on ? "wifi" : "wifi-off"; size: 20px; } }
+        }
+    }
+}

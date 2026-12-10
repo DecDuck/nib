@@ -1,0 +1,757 @@
+// Notebook app: full screen. The whole page is the canvas; ink is drawn over
+// it by Rust (drawing.rs).
+//
+// Tools are a one-cell-wide strip in the top-right corner. Collapsed, it is
+// three cells: the current tool and colour, the move toggle, and the current
+// layer's number. Open, it is a column of cells: collapse, move, layer, brush,
+// size, colour, eraser, exit. Move and layer sit at the same place in both,
+// so they never jump. Layer, brush, size and colour open a flyout to the left
+// of their cell, joined to it with no border between them, so cell and flyout
+// read as one tab. The layer flyout opens from either strip, so the collapsed
+// strip stays collapsed; picking a layer closes it.
+//
+// The brush flyout also holds the select tool, in two modes: strokes (whole
+// strokes in the lasso) and area (exactly the ink inside it, cut at its edge).
+// The brush cell shows the select icon while it is on. The size flyout's last
+// button opens a dialog for any size (slider, -/+ and a number pad).
+//
+// Fingers on the page do nothing unless the move tool is on (palm rejection:
+// a resting hand must never scroll it); then a finger drag scrolls or pans.
+// Move and eraser are inverted while on: nothing else on screen shows them.
+//
+// The strip (plus any flyout) is published as the "ink hole", so strokes
+// never paint over it.
+//
+// Reader mode (`reader`): the page is a document's page, rendered by Rust
+// (book.rs) into `page-image`. While reading, the strip is hidden and the pen
+// does nothing; a tap on the left or right third of the page (or a swipe)
+// turns the page, and a tap in the middle opens the reader menu (reader.slint).
+// Annotate in that menu brings the strip back; its last cell (a tick instead
+// of Home) ends annotating.
+import { Theme, Palette } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Card, NumberPad, TextField } from "widgets.slint";
+import { ReaderBar, ReaderPanel, GoToDialog, FontWarning } from "reader.slint";
+
+export struct Brush { name: string, icon: string, }
+
+/// A row of the layer flyout (top layer first). `index` counts from the
+/// bottom layer, 0.
+export struct LayerRow { index: int, visible: bool, }
+
+export global Tools {
+    // Index order must match `BRUSHES` in src/drawing.rs.
+    out property <[Brush]> brushes: [
+        { name: "Ballpoint", icon: "ballpoint" },
+        { name: "Fineliner", icon: "fineliner" },
+        { name: "Marker", icon: "marker" },
+        { name: "Pencil", icon: "pencil" },
+        { name: "Calligraphy", icon: "calligraphy" },
+    ];
+    /// Size presets, percent of the brush's own width.
+    out property <[int]> sizes: [60, 100, 180];
+    /// Limits of the size dialog; Rust clamps to the same.
+    out property <int> size-min: 5;
+    out property <int> size-max: 5000;
+    out property <int> max-layers: 8;
+
+    /// The dot that stands for a size, in the strip and the size flyout.
+    public pure function size-dot(percent: int) -> length {
+        clamp(11px * percent / 100, 4px, 30px)
+    }
+}
+
+// Strip geometry, shared by the strip, the flyouts and the ink hole.
+global Strip {
+    out property <length> cell: 52px;
+    out property <length> margin: 12px;
+    // Flyout content sizes.
+    out property <length> row: 48px;
+    out property <length> pad: 6px;
+    out property <length> swatch: 40px;
+    out property <int> swatch-columns: 5;
+}
+
+/// One cell of the strip. `joined` draws the ink edges that connect it to
+/// its open flyout; `active` inverts it (eraser mode, which nothing else shows).
+component Cell inherits Rectangle {
+    in property <bool> active;
+    in property <bool> joined;
+    in property <bool> divider: true;
+    callback clicked();
+    width: Strip.cell;
+    height: Strip.cell;
+    if root.active: Rectangle {
+        x: Theme.stroke;
+        width: parent.width - 2 * Theme.stroke;
+        background: Theme.ink;
+    }
+    @children
+    if root.divider && !root.joined: Rectangle {
+        x: Theme.stroke + 6px;
+        y: parent.height - 1px;
+        width: parent.width - 2 * Theme.stroke - 12px;
+        height: 1px;
+        background: Theme.line;
+    }
+    if root.joined: Rectangle { y: 0; height: Theme.stroke; background: Theme.ink; }
+    if root.joined: Rectangle { y: parent.height - Theme.stroke; height: Theme.stroke; background: Theme.ink; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component CellIcon inherits Icon {
+    size: 24px;
+}
+
+/// The current layer's number in a box.
+component LayerBadge inherits Rectangle {
+    in property <int> number;
+    width: 26px;
+    height: 26px;
+    border-radius: Theme.radius-small;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    Text { text: root.number; font-size: Theme.font-body; font-weight: 700; }
+}
+
+/// A flyout row: icon and label, one action.
+component MenuRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    callback clicked();
+    height: Strip.row;
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 12px;
+        VerticalLayout { alignment: center; Icon { name: root.icon; size: 22px; } }
+        Text { text: root.text; font-size: Theme.font-body; vertical-alignment: center; }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+/// A square icon button; `enabled: false` greys it and ignores taps.
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: Theme.control;
+    height: Theme.control;
+    Icon { name: root.icon; size: 24px; color: root.enabled ? Theme.ink : Theme.line; }
+    TouchArea {
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+}
+
+/// A slider on a log scale from `min` to `max`, for `value`. Follows the
+/// finger while it drags (fast frames, like any drag).
+component LogSlider inherits Rectangle {
+    in-out property <int> value;
+    in property <int> min;
+    in property <int> max;
+    callback changed();
+    property <length> knob: 16px;
+    property <length> track: root.width - root.knob;
+    property <float> t: clamp(log(root.value / root.min, root.max / root.min), 0, 1);
+    height: Theme.control;
+
+    function set-at(x: length) {
+        let t = clamp((x - root.knob / 2) / root.track, 0, 1);
+        root.value = round(root.min * pow(root.max / root.min, t));
+        root.changed();
+    }
+
+    Rectangle { y: (parent.height - self.height) / 2; height: Theme.stroke; background: Theme.ink; }
+    Rectangle {
+        x: root.t * root.track;
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: 32px;
+        border-radius: Theme.radius-small;
+        background: Theme.ink;
+    }
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.set-at(self.mouse-x);
+            }
+        }
+        moved => { root.set-at(self.mouse-x); }
+    }
+}
+
+/// Any brush size: a preview, -/+ around the number, a log slider and a
+/// number pad. Digits typed straight after opening replace the number.
+component SizeDialog inherits Card {
+    in-out property <int> value;
+    callback done();
+    property <bool> fresh: true;
+    width: 400px;
+    height: body.preferred-height;
+
+    function type(d: int) {
+        root.value = root.fresh ? d : min(root.value * 10 + d, 99999);
+        root.fresh = false;
+    }
+
+    function step(up: bool) {
+        // About 12 steps per doubling, never stuck on small numbers.
+        let next = up ? max(root.value + 1, round(root.value * 1.06)) : min(root.value - 1, round(root.value / 1.06));
+        root.value = clamp(next, Tools.size-min, Tools.size-max);
+        root.fresh = true;
+    }
+
+    body := VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        Text { text: "Brush size"; font-size: Theme.font-large; font-weight: 800; }
+        Rectangle {
+            height: 120px;
+            property <length> d: min(110px, max(1px, 11px * root.value / 100));
+            Rectangle { width: parent.d; height: parent.d; border-radius: parent.d / 2; background: Theme.ink; }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            IconButton { icon: "minus"; clicked => { root.step(false); } }
+            TextField { text: root.value + "%"; }
+            IconButton { icon: "plus"; clicked => { root.step(true); } }
+        }
+        LogSlider {
+            value <=> root.value;
+            min: Tools.size-min;
+            max: Tools.size-max;
+            changed => { root.fresh = true; }
+        }
+        NumberPad {
+            digit(d) => { root.type(d); }
+            back => {
+                root.value = floor(root.value / 10);
+                root.fresh = false;
+            }
+            done => {
+                root.value = clamp(root.value, Tools.size-min, Tools.size-max);
+                root.done();
+            }
+        }
+    }
+}
+
+export component NotebookPage inherits Rectangle {
+    in property <string> title: "Quick sheet";
+    /// blank | ruled | infinite
+    in property <string> template: "blank";
+    /// How far the page is scrolled down (set by Rust while dragging).
+    in property <length> scroll;
+    in-out property <int> accent-index: 0;
+    in-out property <int> brush-index;
+    /// Stroke width, percent of the brush's own.
+    in-out property <int> size-percent: 100;
+    in-out property <bool> eraser;
+    /// The select tool is on (wins over the brush), and its mode.
+    in-out property <bool> select-tool;
+    in-out property <bool> select-area;
+    /// Finger drags scroll the page (otherwise fingers on it are ignored).
+    in-out property <bool> move-tool;
+    in-out property <bool> tools-open;
+    /// Open flyout: "" | "layers" | "brush" | "size" | "colour".
+    in-out property <string> menu;
+    /// The size dialog is open (the canvas takes no ink meanwhile).
+    in-out property <bool> size-open;
+    /// Layers, top first, and the current one (set by Rust).
+    in property <[LayerRow]> layers: [{ index: 0, visible: true }];
+    in property <int> current-layer;
+    /// add | delete | up | down (the current layer), pick | toggle (`index`).
+    callback layer-op(string, int);
+    callback exit();
+
+    // Reader mode (set by Rust).
+    in property <bool> reader;
+    in property <image> page-image;
+    /// 0-based.
+    in property <int> page;
+    in property <int> pages;
+    in property <bool> reflowable;
+    in property <int> font-size;
+    /// The document has notes (changing the font size asks first).
+    in property <bool> has-notes;
+    /// Why the document couldn't be opened, or "".
+    in property <string> reader-error;
+    /// The pen writes on the pages.
+    in-out property <bool> annotate;
+    in-out property <bool> reader-menu;
+    in-out property <bool> go-to-open;
+    in-out property <bool> font-warning;
+    property <int> font-pending;
+    callback turn(int);
+    callback go-to(int);
+    callback font-step(int);
+
+    /// Something covers the page that takes no ink (the canvas is off).
+    out property <bool> overlay-open: root.size-open || root.reader-menu || root.go-to-open || root.font-warning;
+    property <bool> show-strip: !root.reader || root.annotate;
+
+    // Ink area in window coordinates: the whole page.
+    out property <length> canvas-x: self.absolute-position.x;
+    out property <length> canvas-y: self.absolute-position.y;
+    out property <length> canvas-width: self.width;
+    out property <length> canvas-height: self.height;
+
+    property <string> tool-icon: root.select-tool ? (root.select-area ? "select-area" : "lasso") : Tools.brushes[root.brush-index].icon;
+
+    // Strip and flyout geometry (page coordinates).
+    property <length> strip-x: root.width - Strip.cell - Theme.shadow - Strip.margin;
+    property <length> strip-y: Strip.margin;
+    property <int> cells: root.tools-open ? (root.reader ? 7 : 8) : 3;
+    property <length> strip-h: root.cells * Strip.cell;
+    property <int> menu-cell: root.menu == "layers" ? 2 : root.menu == "brush" ? 3 : root.menu == "size" ? 4 : root.menu == "colour" ? 5 : 0;
+    property <int> colour-rows: ceil(Palette.accents.length / Strip.swatch-columns);
+    property <length> fly-w: root.menu == "layers" ? 4 * Theme.control + 2 * Strip.pad + 3 * Strip.pad
+        : root.menu == "brush" ? 220px
+        : root.menu == "size" ? Strip.pad * 2 + (Tools.sizes.length + 1) * Strip.cell - Theme.stroke
+        : root.menu == "colour" ? Strip.pad * (Strip.swatch-columns + 1) + Strip.swatch-columns * Strip.swatch
+        : 0;
+    property <length> fly-h: root.menu == "layers" ? Strip.pad * 2 + root.layers.length * Strip.row + 1px + Theme.control + Strip.pad
+        : root.menu == "brush" ? Strip.pad * 2 + (Tools.brushes.length + 2) * Strip.row + 1px
+        : root.menu == "size" ? Strip.cell
+        : root.menu == "colour" ? max(Strip.cell, Strip.pad * (root.colour-rows + 1) + root.colour-rows * Strip.swatch)
+        : 0;
+    // The flyout's right border sits on the strip's left border.
+    property <length> fly-x: root.strip-x - root.fly-w + Theme.stroke;
+    property <length> fly-y: root.strip-y + root.menu-cell * Strip.cell;
+    property <bool> fly-open: root.show-strip && root.menu != "" && (root.tools-open || root.menu == "layers");
+
+    // Where ink must not go: the strip and the open flyout, each with its
+    // hard shadow. Two rects, so ink beside a short flyout stays visible.
+    out property <length> ink-hole-x: root.absolute-position.x + root.strip-x;
+    out property <length> ink-hole-y: root.absolute-position.y + root.strip-y;
+    out property <length> ink-hole-width: root.show-strip ? Strip.cell + Theme.shadow : 0;
+    out property <length> ink-hole-height: root.show-strip ? root.strip-h + Theme.shadow : 0;
+    out property <length> flyout-hole-x: root.absolute-position.x + root.fly-x;
+    out property <length> flyout-hole-y: root.absolute-position.y + root.fly-y;
+    out property <length> flyout-hole-width: root.fly-open ? root.fly-w + Theme.shadow : 0;
+    out property <length> flyout-hole-height: root.fly-open ? root.fly-h + Theme.shadow : 0;
+
+    function toggle(m: string) {
+        root.menu = root.menu == m ? "" : m;
+    }
+
+    background: Theme.paper;
+
+    // Ruled template: lines about 8 mm apart, scrolled with the ink.
+    // Panel pixels: 72 apart from 180 down, fixed whatever the scale factor,
+    // because saved ink is stored in panel pixels.
+    property <length> rule: 72phx;
+    property <length> rule-top: 180phx;
+    property <int> first-rule: max(0, ceil((root.scroll - root.rule-top) / root.rule));
+    if root.template == "ruled": Rectangle {
+        for i in ceil(root.height / root.rule) + 1: Rectangle {
+            x: 60phx;
+            width: parent.width - 120phx;
+            y: root.rule-top + (root.first-rule + i) * root.rule - root.scroll;
+            height: 1px;
+            background: Theme.line;
+        }
+    }
+
+    // The document page, under the ink. Rendered at panel resolution, so it
+    // maps 1:1 onto the panel.
+    if root.reader: Image {
+        width: 100%;
+        height: 100%;
+        source: root.page-image;
+        image-fit: fill;
+        image-rendering: pixelated;
+    }
+    if root.reader && root.reader-error != "": VerticalLayout {
+        alignment: center;
+        spacing: 10px;
+        padding: 40px;
+        Text { text: "Couldn't open this document"; font-size: Theme.font-title; font-weight: 800; horizontal-alignment: center; }
+        Text { text: root.reader-error; font-size: Theme.font-body; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+        Text { text: "Tap the middle of the page for the menu."; font-size: Theme.font-body; horizontal-alignment: center; }
+    }
+    // Reading: left third back, right third on, middle the menu; a sideways
+    // swipe turns too.
+    if root.reader && !root.annotate && !root.reader-menu: TouchArea {
+        property <length> down-x;
+        property <length> down-y;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                self.down-x = self.mouse-x;
+                self.down-y = self.mouse-y;
+            }
+            if e.kind == PointerEventKind.up {
+                let dx = self.mouse-x - self.down-x;
+                let dy = self.mouse-y - self.down-y;
+                if abs(dx) > 40px && abs(dx) > abs(dy) {
+                    root.turn(dx < 0 ? 1 : -1);
+                } else if abs(dx) < 24px && abs(dy) < 24px {
+                    if self.mouse-x < self.width / 3 {
+                        root.turn(-1);
+                    } else if self.mouse-x > self.width * 2 / 3 {
+                        root.turn(1);
+                    } else {
+                        root.reader-menu = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Flyout first, so the strip is drawn over its shadow.
+    if root.fly-open: Card {
+        x: root.fly-x;
+        y: root.fly-y;
+        width: root.fly-w;
+        height: root.fly-h;
+
+        // Rows top layer first; the strip cell shows which is current. The
+        // eye shows and hides; the rest of the row picks.
+        if root.menu == "layers": VerticalLayout {
+            padding: Strip.pad;
+            for l in root.layers: Rectangle {
+                height: Strip.row;
+                TouchArea {
+                    clicked => {
+                        root.layer-op("pick", l.index);
+                        root.menu = "";
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    IconButton {
+                        y: (Strip.row - Theme.control) / 2;
+                        icon: l.visible ? "eye" : "eye-off";
+                        clicked => { root.layer-op("toggle", l.index); }
+                    }
+                    Text {
+                        text: "Layer " + (l.index + 1);
+                        font-size: Theme.font-body;
+                        color: l.visible ? Theme.ink : Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                padding-top: Strip.pad;
+                spacing: Strip.pad;
+                IconButton {
+                    icon: "plus";
+                    enabled: root.layers.length < Tools.max-layers;
+                    clicked => { root.layer-op("add", 0); }
+                }
+                IconButton {
+                    icon: "arrow-up";
+                    enabled: root.current-layer < root.layers.length - 1;
+                    clicked => { root.layer-op("up", 0); }
+                }
+                IconButton {
+                    icon: "arrow-down";
+                    enabled: root.current-layer > 0;
+                    clicked => { root.layer-op("down", 0); }
+                }
+                IconButton {
+                    icon: "trash";
+                    enabled: root.layers.length > 1;
+                    clicked => { root.layer-op("delete", 0); }
+                }
+            }
+        }
+
+        if root.menu == "brush": VerticalLayout {
+            padding: Strip.pad;
+            for b[i] in Tools.brushes: MenuRow {
+                icon: b.icon;
+                text: b.name;
+                clicked => {
+                    root.brush-index = i;
+                    root.eraser = false;
+                    root.select-tool = false;
+                    root.menu = "";
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            MenuRow {
+                icon: "lasso";
+                text: "Select strokes";
+                clicked => {
+                    root.select-tool = true;
+                    root.select-area = false;
+                    root.eraser = false;
+                    root.menu = "";
+                }
+            }
+            MenuRow {
+                icon: "select-area";
+                text: "Select area";
+                clicked => {
+                    root.select-tool = true;
+                    root.select-area = true;
+                    root.eraser = false;
+                    root.menu = "";
+                }
+            }
+        }
+
+        if root.menu == "size": HorizontalLayout {
+            padding-left: Strip.pad;
+            padding-right: Strip.pad;
+            for p in Tools.sizes: Rectangle {
+                width: Strip.cell;
+                property <length> d: Tools.size-dot(p);
+                Rectangle { width: parent.d; height: parent.d; border-radius: parent.d / 2; background: Theme.ink; }
+                TouchArea {
+                    clicked => {
+                        root.size-percent = p;
+                        root.menu = "";
+                    }
+                }
+            }
+            Rectangle {
+                width: Strip.cell - Theme.stroke;
+                Icon { name: "sliders"; size: 24px; }
+                TouchArea {
+                    clicked => {
+                        root.menu = "";
+                        root.tools-open = false;
+                        root.size-open = true;
+                    }
+                }
+            }
+        }
+
+        if root.menu == "colour": Rectangle {
+            for c[i] in Palette.accents: Rectangle {
+                x: Strip.pad + mod(i, Strip.swatch-columns) * (Strip.swatch + Strip.pad);
+                y: Strip.pad + floor(i / Strip.swatch-columns) * (Strip.swatch + Strip.pad);
+                width: Strip.swatch;
+                height: Strip.swatch;
+                border-radius: Theme.radius-small;
+                border-width: Theme.stroke;
+                border-color: Theme.ink;
+                background: c;
+                TouchArea {
+                    clicked => {
+                        root.accent-index = i;
+                        root.eraser = false;
+                        root.select-tool = false;
+                        root.menu = "";
+                    }
+                }
+            }
+        }
+    }
+
+    strip := Card {
+        visible: root.show-strip;
+        x: root.strip-x;
+        y: root.strip-y;
+        width: Strip.cell;
+        height: root.strip-h;
+
+        // Collapsed: the current tool and colour (tap to open), move, and
+        // the layer (opens the strip on the layer flyout).
+        if !root.tools-open: VerticalLayout {
+            Cell {
+                CellIcon { name: root.eraser ? "eraser" : root.tool-icon; }
+                Rectangle {
+                    x: parent.width - 16px;
+                    y: 6px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 1px;
+                    background: Palette.accents[root.accent-index];
+                }
+                clicked => {
+                    root.menu = "";
+                    root.tools-open = true;
+                }
+            }
+            // A document page doesn't move: done annotating instead.
+            if root.reader: Cell {
+                CellIcon { name: "check"; }
+                clicked => {
+                    root.menu = "";
+                    root.tools-open = false;
+                    root.annotate = false;
+                }
+            }
+            if !root.reader: Cell {
+                active: root.move-tool;
+                CellIcon { name: "move"; color: root.move-tool ? Theme.paper : Theme.ink; }
+                clicked => {
+                    root.menu = "";
+                    root.move-tool = !root.move-tool;
+                }
+            }
+            Cell {
+                divider: false;
+                joined: root.menu == "layers";
+                LayerBadge { number: root.current-layer + 1; }
+                clicked => { root.toggle("layers"); }
+            }
+        }
+
+        if root.tools-open: VerticalLayout {
+            Cell {
+                CellIcon { name: "chevron-up"; }
+                clicked => {
+                    root.menu = "";
+                    root.tools-open = false;
+                }
+            }
+            // A document page doesn't move: done annotating instead.
+            if root.reader: Cell {
+                CellIcon { name: "check"; }
+                clicked => {
+                    root.menu = "";
+                    root.tools-open = false;
+                    root.annotate = false;
+                }
+            }
+            if !root.reader: Cell {
+                active: root.move-tool;
+                CellIcon { name: "move"; color: root.move-tool ? Theme.paper : Theme.ink; }
+                clicked => {
+                    root.menu = "";
+                    root.move-tool = !root.move-tool;
+                }
+            }
+            Cell {
+                joined: root.menu == "layers";
+                LayerBadge { number: root.current-layer + 1; }
+                clicked => { root.toggle("layers"); }
+            }
+            Cell {
+                joined: root.menu == "brush";
+                CellIcon { name: root.tool-icon; }
+                clicked => { root.toggle("brush"); }
+            }
+            Cell {
+                joined: root.menu == "size";
+                property <length> d: Tools.size-dot(root.size-percent);
+                Rectangle { width: parent.d; height: parent.d; border-radius: parent.d / 2; background: Theme.ink; }
+                clicked => { root.toggle("size"); }
+            }
+            Cell {
+                joined: root.menu == "colour";
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: Theme.radius-small;
+                    border-width: Theme.stroke;
+                    border-color: Theme.ink;
+                    background: Palette.accents[root.accent-index];
+                }
+                clicked => { root.toggle("colour"); }
+            }
+            Cell {
+                active: root.eraser;
+                CellIcon { name: "eraser"; color: root.eraser ? Theme.paper : Theme.ink; }
+                clicked => {
+                    root.menu = "";
+                    root.eraser = !root.eraser;
+                }
+            }
+            // Home (a document has its tick at the top instead).
+            if !root.reader: Cell {
+                divider: false;
+                CellIcon { name: "home"; }
+                clicked => {
+                    root.menu = "";
+                    root.tools-open = false;
+                    root.exit();
+                }
+            }
+        }
+    }
+
+    // Join: erase the strip's left border beside the open cell, so cell and
+    // flyout are one outline.
+    if root.fly-open: Rectangle {
+        x: root.strip-x;
+        y: root.fly-y + Theme.stroke;
+        width: Theme.stroke;
+        height: Strip.cell - 2 * Theme.stroke;
+        background: Theme.paper;
+    }
+
+    // Reader menu: tapping the page beside it closes it.
+    if root.reader-menu: TouchArea {
+        clicked => { root.reader-menu = false; }
+    }
+    if root.reader-menu: ReaderBar {
+        x: Strip.margin;
+        y: Strip.margin;
+        width: parent.width - 2 * Strip.margin - Theme.shadow;
+        title: root.title;
+        home => {
+            root.reader-menu = false;
+            root.exit();
+        }
+    }
+    if root.reader-menu: ReaderPanel {
+        x: Strip.margin;
+        y: parent.height - self.height - Strip.margin - Theme.shadow;
+        width: parent.width - 2 * Strip.margin - Theme.shadow;
+        page: root.page;
+        pages: root.pages;
+        reflowable: root.reflowable;
+        font-size: root.font-size;
+        annotate <=> root.annotate;
+        turn(d) => { root.turn(d); }
+        go-to => {
+            root.reader-menu = false;
+            root.go-to-open = true;
+        }
+        font-step(d) => {
+            if root.has-notes {
+                root.font-pending = d;
+                root.reader-menu = false;
+                root.font-warning = true;
+            } else {
+                root.font-step(d);
+            }
+        }
+        annotate-changed(on) => { root.reader-menu = false; }
+    }
+    if root.go-to-open: TouchArea {
+        clicked => { root.go-to-open = false; }
+    }
+    if root.go-to-open: GoToDialog {
+        x: (parent.width - self.width) / 2;
+        y: 120px;
+        pages: root.pages;
+        go(p) => {
+            root.go-to-open = false;
+            root.go-to(p);
+        }
+    }
+    if root.font-warning: TouchArea {
+        clicked => { root.font-warning = false; }
+    }
+    if root.font-warning: FontWarning {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        change => {
+            root.font-warning = false;
+            root.font-step(root.font-pending);
+        }
+        cancel => { root.font-warning = false; }
+    }
+
+    // The size dialog: tapping beside it closes it, keeping the number.
+    if root.size-open: TouchArea {
+        clicked => { root.size-open = false; }
+    }
+    if root.size-open: SizeDialog {
+        x: (parent.width - self.width) / 2;
+        y: 120px;
+        value <=> root.size-percent;
+        done => { root.size-open = false; }
+    }
+}

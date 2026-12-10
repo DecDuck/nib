@@ -59,11 +59,36 @@ impl DirtyRect {
         let (x1, y1) = (self.right().max(o.right()), self.bottom().max(o.bottom()));
         DirtyRect::new(x0, y0, x1 - x0, y1 - y0)
     }
+
+    /// `self` minus `hole`, as up to four non-overlapping pieces (above,
+    /// below, left, right of the hole). Empty pieces are left empty.
+    pub fn subtract(self, hole: DirtyRect) -> [DirtyRect; 4] {
+        let cut = self.intersect(hole);
+        if cut.is_empty() {
+            return [self, DirtyRect::default(), DirtyRect::default(), DirtyRect::default()];
+        }
+        [
+            DirtyRect::new(self.x, self.y, self.w, cut.y - self.y),
+            DirtyRect::new(self.x, cut.bottom(), self.w, self.bottom() - cut.bottom()),
+            DirtyRect::new(self.x, cut.y, cut.x - self.x, cut.h),
+            DirtyRect::new(cut.right(), cut.y, self.right() - cut.right(), cut.h),
+        ]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::DirtyRect;
+
+    #[test]
+    fn subtract_leaves_a_frame() {
+        let a = DirtyRect::new(0, 0, 100, 100);
+        let pieces = a.subtract(DirtyRect::new(80, 0, 40, 30));
+        let area: u32 = pieces.iter().map(|p| p.w * p.h).sum();
+        assert_eq!(area, 100 * 100 - 20 * 30);
+        assert!(pieces.iter().all(|p| p.intersect(DirtyRect::new(80, 0, 20, 30)).is_empty()));
+        assert_eq!(a.subtract(DirtyRect::new(200, 200, 5, 5))[0], a);
+    }
 
     #[test]
     fn intersect_and_union() {

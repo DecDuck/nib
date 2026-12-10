@@ -1,0 +1,102 @@
+// Home: date header, app launcher row, and the file explorer below.
+import { Theme, Entry, FileEntry } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Shell } from "data.slint";
+import { IconButton, SectionHeader } from "widgets.slint";
+import { FileBrowser, ViewSwitch } from "files.slint";
+
+component AppTile inherits VerticalLayout {
+    in property <Entry> entry;
+    callback clicked();
+    spacing: 6px;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: 60px;
+            height: 60px;
+            border-radius: Theme.radius;
+            border-width: Theme.stroke;
+            border-color: Theme.ink;
+            background: Theme.paper;
+            Icon { name: root.entry.icon; size: 28px; }
+            TouchArea { clicked => { root.clicked(); } }
+        }
+    }
+    Text {
+        text: root.entry.name;
+        font-size: Theme.font-small;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component HomePage inherits Rectangle {
+    in property <string> date;
+    in property <string> summary;
+    in-out property <bool> grid;
+    callback open(Entry);
+    callback open-file(FileEntry);
+    callback new-notebook();
+
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        HorizontalLayout {
+            spacing: 4px;
+            height: 56px;
+            vertical-stretch: 0;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: root.date; font-size: Theme.font-title; font-weight: 800; overflow: elide; }
+                Text { text: root.summary; font-size: Theme.font-small; color: Theme.muted; }
+            }
+            VerticalLayout { alignment: center; IconButton { icon: "search"; } }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "plus";
+                    clicked => { root.new-notebook(); }
+                }
+            }
+        }
+
+        SectionHeader { text: "APPS"; action: "All apps"; vertical-stretch: 0; }
+        // Packed from the left and scrolled sideways once there are more
+        // apps than fit.
+        Flickable {
+            height: apps.preferred-height;
+            vertical-stretch: 0;
+            content-width: apps.preferred-width;
+            content-height: self.height;
+            apps := HorizontalLayout {
+                spacing: 4px;
+                for e in Shell.apps: AppTile {
+                    width: 76px;
+                    entry: e;
+                    clicked => { root.open(e); }
+                }
+            }
+        }
+
+        Rectangle { height: 4px; vertical-stretch: 0; }
+        HorizontalLayout {
+            spacing: 8px;
+            vertical-stretch: 0;
+            SectionHeader {
+                text: "MY FILES";
+                action: "See all";
+                horizontal-stretch: 1;
+                action-clicked => { root.open({ id: "files", name: "My files", icon: "folder", kind: "page" }); }
+            }
+            Rectangle { width: 8px; }
+            ViewSwitch { grid <=> root.grid; }
+        }
+        FileBrowser {
+            vertical-stretch: 1;
+            files: Shell.home-files;
+            grid: root.grid;
+            open(f) => { root.open-file(f); }
+        }
+    }
+}

@@ -1,0 +1,176 @@
+// File explorer: thumbnail grid (like the stock home screen) or a list.
+// Scrolls vertically by dragging (rendered with the fast waveform while the
+// finger moves, then settled; see event_loop.rs).
+import { Theme, FileEntry } from "theme.slint";
+import { Icon } from "icons.slint";
+import { IconButton, ListRow } from "widgets.slint";
+
+component Thumb inherits Rectangle {
+    in property <FileEntry> file;
+    border-radius: Theme.radius-small;
+    border-width: Theme.stroke;
+    border-color: root.file.kind == "folder" ? Theme.line : Theme.ink;
+    background: root.file.kind == "folder" ? Theme.fill : Theme.paper;
+    clip: true;
+
+    // Ruled paper with the notebook's strokes on top.
+    if root.file.kind == "notebook": Rectangle {
+        for i in 8: Rectangle {
+            x: 10px;
+            y: (i + 1) * parent.height / 9;
+            width: parent.width - 20px;
+            height: 1px;
+            background: Theme.fill;
+        }
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.file.thumb;
+            image-fit: fill;
+        }
+    }
+    if root.file.kind != "notebook": Icon {
+        name: root.file.icon;
+        size: 44px;
+        color: root.file.kind == "folder" ? Theme.muted : Theme.ink;
+    }
+    if root.file.badge != "": Rectangle {
+        x: 10px;
+        y: parent.height - self.height - 10px;
+        width: badge.preferred-width + 14px;
+        height: 22px;
+        border-radius: Theme.radius-small;
+        background: Theme.ink;
+        badge := Text {
+            text: root.file.badge;
+            font-size: 13px;
+            font-weight: 700;
+            color: Theme.paper;
+        }
+    }
+    if root.file.starred: Icon {
+        x: parent.width - self.width - 8px;
+        y: 8px;
+        name: "star";
+        size: 20px;
+    }
+}
+
+component FileCard inherits Rectangle {
+    in property <FileEntry> file;
+    callback clicked();
+    VerticalLayout {
+        spacing: 4px;
+        Thumb {
+            file: root.file;
+            vertical-stretch: 1;
+        }
+        Text { text: root.file.name; font-size: Theme.font-body; font-weight: 700; overflow: elide; }
+        Text { text: root.file.detail; font-size: Theme.font-small; color: Theme.muted; overflow: elide; }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+export component FileBrowser inherits Rectangle {
+    in property <[FileEntry]> files;
+    in property <bool> grid: true;
+    /// Thumbnails about 160 px wide, as many as fit.
+    in property <int> columns: max(2, floor((self.width + Theme.gap) / (160px + Theme.gap)));
+    callback open(FileEntry);
+    clip: true;
+
+    property <length> gap: Theme.gap;
+    property <length> cell-w: (self.width - (root.columns - 1) * self.gap) / root.columns;
+    property <length> cell-h: self.cell-w * 5 / 4 + 48px;
+    property <int> rows: ceil(root.files.length / root.columns);
+    property <length> row-h: Theme.row-detail;
+
+    if root.files.length == 0: VerticalLayout {
+        alignment: start;
+        padding-top: 48px;
+        spacing: 12px;
+        HorizontalLayout { alignment: center; Icon { name: "notebook"; size: 56px; color: Theme.muted; } }
+        Text { text: "Nothing here yet"; font-size: Theme.font-large; font-weight: 700; horizontal-alignment: center; }
+        Text { text: "Tap + to start a notebook."; color: Theme.muted; horizontal-alignment: center; }
+    }
+
+    if root.grid: Flickable {
+        content-height: root.rows * (root.cell-h + root.gap);
+        content-width: self.width;
+        for f[i] in root.files: FileCard {
+            x: mod(i, root.columns) * (root.cell-w + root.gap);
+            y: floor(i / root.columns) * (root.cell-h + root.gap);
+            width: root.cell-w;
+            height: root.cell-h;
+            file: f;
+            clicked => { root.open(f); }
+        }
+    }
+    if !root.grid: Flickable {
+        content-height: root.files.length * root.row-h;
+        content-width: self.width;
+        for f[i] in root.files: ListRow {
+            y: i * root.row-h;
+            height: root.row-h;
+            icon: f.icon;
+            title: f.name;
+            detail: f.detail;
+            trailing: f.starred ? "starred" : "";
+            chevron: f.kind == "folder";
+            clicked => { root.open(f); }
+        }
+    }
+}
+
+/// Grid/list toggle: one button showing the mode you would switch *to*
+/// (the current mode is visible in the list itself).
+export component ViewSwitch inherits IconButton {
+    in-out property <bool> grid;
+    icon: root.grid ? "list" : "grid";
+    clicked => { root.grid = !root.grid; }
+}
+
+export component FilesPage inherits Rectangle {
+    in property <string> title;
+    in property <string> path;
+    in property <[FileEntry]> files;
+    in-out property <bool> grid;
+    callback open(FileEntry);
+    callback up();
+    callback new();
+
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        HorizontalLayout {
+            spacing: 4px;
+            height: 56px;
+            if root.path != "": VerticalLayout {
+                alignment: center;
+                IconButton { icon: "chevron-left"; clicked => { root.up(); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: root.title; font-size: Theme.font-title; font-weight: 800; overflow: elide; }
+                Text {
+                    text: (root.path == "" ? "" : "My files / " + root.path + " · ") + root.files.length + (root.files.length == 1 ? " item" : " items");
+                    font-size: Theme.font-small;
+                    color: Theme.muted;
+                }
+            }
+            VerticalLayout { alignment: center; IconButton { icon: "search"; } }
+            VerticalLayout { alignment: center; IconButton { icon: "sort"; } }
+            VerticalLayout { alignment: center; IconButton { icon: "plus"; clicked => { root.new(); } } }
+            Rectangle { width: 8px; }
+            VerticalLayout { alignment: center; ViewSwitch { grid <=> root.grid; } }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        FileBrowser {
+            vertical-stretch: 1;
+            files: root.files;
+            grid: root.grid;
+            open(f) => { root.open(f); }
+        }
+    }
+}

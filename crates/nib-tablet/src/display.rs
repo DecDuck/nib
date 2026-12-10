@@ -19,7 +19,10 @@ pub enum InputEvent {
     PenDown { x: f32, y: f32, pressure: f32, eraser: bool },
     PenMove { x: f32, y: f32, pressure: f32 },
     PenUp,
-    /// The user or system asked the app to stop.
+    /// Power key pressed or released. Short press = sleep/wake, long = quit.
+    PowerKey { pressed: bool },
+    /// The user or system asked the app to stop (simulator window closed / Esc).
+    #[cfg_attr(not(any(feature = "simulator", test)), allow(dead_code))]
     Quit,
 }
 

@@ -7,18 +7,24 @@ publish = false
 description = "nib tablet UI: Slint on the reMarkable Paper Pro via quill, plus a desktop simulator"
 
 [features]
-default = ["simulator"]
+default = ["simulator", "reader"]
+# PDF and EPUB pages through MuPDF (AGPL-3.0). Builds MuPDF from source; on
+# Windows run cargo through scripts/win-cargo.cmd, in WSL install libclang-dev.
+reader = ["dep:mupdf"]
 # Desktop window that shows the same BGRX framebuffer the panel would get.
 simulator = ["dep:minifb"]
 # Real panel via quill. Build for aarch64-unknown-linux-gnu with QUILL_LIB_DIR set.
-device = ["dep:quill", "dep:libc"]
+device = ["dep:quill", "dep:libc", "nib-system/logind", "nib-system/networkmanager"]
 
 [dependencies]
 bytemuck = { workspace = true }
+nib-system = { workspace = true }
 slint = { workspace = true }
 minifb = { workspace = true, optional = true }
 quill = { workspace = true, optional = true }
 libc = { version = "0.2", optional = true }
+# Only the formats nib opens; no JavaScript, OCR or system-font lookup.
+mupdf = { version = "0.8", optional = true, default-features = false, features = ["html", "epub", "img", "base14-fonts"] }
 
 [build-dependencies]
 slint-build = { workspace = true }
@@ -27,3 +33,7 @@ slint-build = { workspace = true }
 # Not used directly: enables runtime dlopen of fontconfig in Slint's font stack,
 # so cross-builds need no target pkg-config. Keep in step with slint's fontique.
 fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
+
+[dev-dependencies]
+# Screenshot test only (`cargo test -p nib-tablet -- --ignored screenshots`).
+png = "0.18"

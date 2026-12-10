@@ -1,10 +1,17 @@
 //! Stroke model and rasteriser. Strokes are kept as points so they can be
-//! redrawn over any UI repaint, recoloured when they dry, and erased.
+//! redrawn over any UI repaint, recoloured when they dry, erased, selected
+//! and transformed.
+//!
+//! Strokes live on layers (0 = bottom). Hidden layers are not painted. The
+//! eraser and the selection only touch the current layer, and only while it
+//! is visible.
 
 use crate::geom::DirtyRect;
 use crate::pixel::Bgrx;
 
 const BLACK: Bgrx = Bgrx::new(0, 0, 0);
+/// Most layers a notebook can have.
+pub const MAX_LAYERS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pt {
@@ -20,6 +27,28 @@ struct Stroke {
     color: Bgrx,
     wet: bool,
     bbox: DirtyRect,
+    layer: u8,
+}
+
+/// A stroke as stored on disk, in canvas-relative coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrokeData {
+    pub color: Bgrx,
+    pub pts: Vec<Pt>,
+    /// Layer index, 0 = bottom.
+    pub layer: u8,
+}
+
+/// One layer's settings (its strokes carry its index).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layer {
+    pub visible: bool,
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Layer { visible: true }
+    }
 }
 
 /// How strokes look before they dry.
@@ -32,10 +61,18 @@ pub enum WetStyle {
     Black,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Ink {
     strokes: Vec<Stroke>,
+    layers: Vec<Layer>,
+    current: usize,
     pub wet_style: WetStyle,
+}
+
+impl Default for Ink {
+    fn default() -> Self {
+        Self::new(WetStyle::default())
+    }
 }
 
 fn bounds(p: Pt) -> DirtyRect {
@@ -43,15 +80,20 @@ fn bounds(p: Pt) -> DirtyRect {
     DirtyRect::from_bounds(p.x - r, p.y - r, p.x + r, p.y + r)
 }
 
+fn bbox_of(pts: &[Pt]) -> DirtyRect {
+    pts.iter().fold(DirtyRect::default(), |a, &p| a.union(bounds(p)))
+}
+
 impl Ink {
     pub fn new(wet_style: WetStyle) -> Self {
-        Self { strokes: Vec::new(), wet_style }
+        Self { strokes: Vec::new(), layers: vec![Layer::default()], current: 0, wet_style }
     }
 
-    /// Start a stroke that dries to `color`. Returns the area to repaint.
+    /// Start a stroke on the current layer that dries to `color`. Returns
+    /// the area to repaint.
     pub fn begin(&mut self, p: Pt, color: Bgrx) -> DirtyRect {
         let bbox = bounds(p);
-        self.strokes.push(Stroke { pts: vec![p], color, wet: true, bbox });
+        self.strokes.push(Stroke { pts: vec![p], color, wet: true, bbox, layer: self.current as u8 });
         bbox
     }
 
@@ -82,46 +124,334 @@ impl Ink {
         area
     }
 
-    /// Remove strokes touching the disc at `(x, y)`. Returns the area to repaint.
-    pub fn erase_at(&mut self, x: f32, y: f32, radius: f32) -> DirtyRect {
-        let mut area = DirtyRect::default();
-        self.strokes.retain(|s| {
-            let hit = s.pts.iter().any(|p| {
-                let reach = radius + p.r;
-                (p.x - x).powi(2) + (p.y - y).powi(2) <= reach * reach
-            });
-            if hit {
-                area = area.union(s.bbox);
+    // ---- layers ----
+
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    pub fn current_layer(&self) -> usize {
+        self.current
+    }
+
+    fn visible(&self, layer: u8) -> bool {
+        self.layers.get(layer as usize).is_none_or(|l| l.visible)
+    }
+
+    /// The eraser and selection may change this stroke.
+    fn editable(&self, s: &Stroke) -> bool {
+        s.layer as usize == self.current && self.visible(s.layer)
+    }
+
+    /// Replace the layer table (loading a notebook). Strokes on layers past
+    /// its end get layers of their own.
+    pub fn set_layers(&mut self, layers: &[Layer], current: usize) {
+        self.layers = if layers.is_empty() { vec![Layer::default()] } else { layers.to_vec() };
+        let used = self.strokes.iter().map(|s| s.layer as usize + 1).max().unwrap_or(1).min(MAX_LAYERS);
+        while self.layers.len() < used {
+            self.layers.push(Layer::default());
+        }
+        self.layers.truncate(MAX_LAYERS);
+        self.current = current.min(self.layers.len() - 1);
+    }
+
+    pub fn set_current_layer(&mut self, i: usize) -> bool {
+        let ok = i < self.layers.len() && i != self.current;
+        if ok {
+            self.current = i;
+        }
+        ok
+    }
+
+    /// Show or hide layer `i`. Returns the area to repaint.
+    pub fn set_layer_visible(&mut self, i: usize, visible: bool) -> DirtyRect {
+        match self.layers.get_mut(i) {
+            Some(l) if l.visible != visible => l.visible = visible,
+            _ => return DirtyRect::default(),
+        }
+        self.layer_area(i)
+    }
+
+    /// A new empty layer above the current one, which becomes current.
+    pub fn add_layer(&mut self) -> bool {
+        if self.layers.len() >= MAX_LAYERS {
+            return false;
+        }
+        let at = self.current + 1;
+        for s in self.strokes.iter_mut().filter(|s| s.layer as usize >= at) {
+            s.layer += 1;
+        }
+        self.layers.insert(at, Layer::default());
+        self.current = at;
+        true
+    }
+
+    /// Delete the current layer and its strokes (the last layer is only
+    /// emptied). Returns the area to repaint.
+    pub fn delete_layer(&mut self) -> DirtyRect {
+        let at = self.current;
+        let area = self.layer_area(at);
+        self.strokes.retain(|s| s.layer as usize != at);
+        if self.layers.len() > 1 {
+            for s in self.strokes.iter_mut().filter(|s| s.layer as usize > at) {
+                s.layer -= 1;
             }
-            !hit
-        });
+            self.layers.remove(at);
+            self.current = at.saturating_sub(1);
+        }
         area
     }
 
-    /// Remove everything. Returns the area to repaint.
+    /// Move the current layer up (`dir` > 0) or down one place. Returns the
+    /// area to repaint.
+    pub fn move_layer(&mut self, dir: i32) -> DirtyRect {
+        let a = self.current;
+        let Some(b) = a.checked_add_signed(dir.signum() as isize).filter(|&b| b < self.layers.len()) else {
+            return DirtyRect::default();
+        };
+        for s in &mut self.strokes {
+            if s.layer as usize == a {
+                s.layer = b as u8;
+            } else if s.layer as usize == b {
+                s.layer = a as u8;
+            }
+        }
+        self.layers.swap(a, b);
+        self.current = b;
+        self.layer_area(a).union(self.layer_area(b))
+    }
+
+    fn layer_area(&self, i: usize) -> DirtyRect {
+        self.strokes.iter().filter(|s| s.layer as usize == i).fold(DirtyRect::default(), |a, s| a.union(s.bbox))
+    }
+
+    // ---- erasing ----
+
+    /// Cut a disc out of the current layer's ink at `(x, y)`, like a rubber:
+    /// strokes it crosses lose the part inside it and split into the pieces
+    /// either side. Returns the area to repaint (the disc, grown by the widest
+    /// stroke cut).
+    ///
+    /// A point goes once its centre is within `radius` plus half its own
+    /// radius, so thick strokes leave no sliver inside the disc.
+    pub fn erase_at(&mut self, x: f32, y: f32, radius: f32) -> DirtyRect {
+        let reach = |p: &Pt| (p.x - x).hypot(p.y - y) < radius + p.r * 0.5;
+        let mut area = DirtyRect::default();
+        let mut out = Vec::with_capacity(self.strokes.len());
+        let strokes = std::mem::take(&mut self.strokes);
+        for s in strokes {
+            // Everything a removed point (or its joining segment) inked.
+            let grow = radius + 2.0 * s.pts.iter().fold(0.0f32, |a, p| a.max(p.r)) + CUT_STEP + 1.0;
+            let near = DirtyRect::from_bounds(x - grow, y - grow, x + grow, y + grow);
+            if !self.editable(&s) || s.bbox.intersect(near).is_empty() {
+                out.push(s);
+                continue;
+            }
+            let pts = densify(&s.pts, |a, b| distance_to_segment((x, y), a, b) < grow);
+            if !pts.iter().any(reach) {
+                out.push(s);
+                continue;
+            }
+            area = area.union(near.intersect(s.bbox));
+            for run in pts.split(reach).filter(|r| !r.is_empty()) {
+                out.push(Stroke { pts: run.to_vec(), bbox: bbox_of(run), ..s.clone() });
+            }
+        }
+        self.strokes = out;
+        area
+    }
+
+    // ---- selection ----
+
+    /// Select the current layer's ink inside the closed polygon `lasso`.
+    /// `cut` = false: whole strokes, those with most of their points inside.
+    /// `cut` = true: exactly the ink inside; strokes crossing the edge are cut
+    /// there. Selected strokes are moved to the end of the list (top of their
+    /// layer); returns their index range.
+    pub fn select_lasso(&mut self, lasso: &[(f32, f32)], cut: bool) -> std::ops::Range<usize> {
+        let edge = lasso.iter().fold(DirtyRect::default(), |a, &(x, y)| a.union(DirtyRect::from_bounds(x, y, x + 1.0, y + 1.0)));
+        let inside = |p: &Pt| point_in_polygon((p.x, p.y), lasso);
+        let mut kept = Vec::with_capacity(self.strokes.len());
+        let mut picked = Vec::new();
+        let strokes = std::mem::take(&mut self.strokes);
+        for s in strokes {
+            if lasso.len() < 3 || !self.editable(&s) || s.bbox.intersect(edge).is_empty() {
+                kept.push(s);
+                continue;
+            }
+            if !cut {
+                let n = s.pts.iter().filter(|p| inside(p)).count();
+                if n * 2 > s.pts.len() { picked.push(s) } else { kept.push(s) }
+                continue;
+            }
+            let pts = densify(&s.pts, |_, _| true);
+            let flags: Vec<bool> = pts.iter().map(inside).collect();
+            if flags.iter().all(|&f| !f) {
+                kept.push(s);
+                continue;
+            }
+            if flags.iter().all(|&f| f) {
+                picked.push(s);
+                continue;
+            }
+            // Runs of points on the same side of the lasso.
+            let mut start = 0;
+            for i in 1..=pts.len() {
+                if i == pts.len() || flags[i] != flags[start] {
+                    let run = &pts[start..i];
+                    let piece = Stroke { pts: run.to_vec(), bbox: bbox_of(run), ..s.clone() };
+                    if flags[start] { picked.push(piece) } else { kept.push(piece) }
+                    start = i;
+                }
+            }
+        }
+        let from = kept.len();
+        kept.extend(picked);
+        self.strokes = kept;
+        from..self.strokes.len()
+    }
+
+    pub fn points(&self, i: usize) -> &[Pt] {
+        &self.strokes[i].pts
+    }
+
+    /// Replace stroke `i`'s points (moving a selection). Returns the area
+    /// covered before and after.
+    pub fn set_points(&mut self, i: usize, pts: Vec<Pt>) -> DirtyRect {
+        let s = &mut self.strokes[i];
+        let old = s.bbox;
+        s.bbox = bbox_of(&pts);
+        s.pts = pts;
+        old.union(s.bbox)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.strokes.len()
+    }
+
+    /// The area strokes `range` cover.
+    pub fn area(&self, range: std::ops::Range<usize>) -> DirtyRect {
+        self.strokes[range].iter().fold(DirtyRect::default(), |a, s| a.union(s.bbox))
+    }
+
+    // ---- whole notebook ----
+
+    /// Remove everything (layers stay). Returns the area to repaint.
     pub fn clear(&mut self) -> DirtyRect {
         let area = self.strokes.iter().fold(DirtyRect::default(), |a, s| a.union(s.bbox));
         self.strokes.clear();
         area
     }
 
-    /// Draw every stroke that overlaps `clip`, clipped to it.
+    /// Every stroke, shifted by `-origin` (panel → canvas coordinates).
+    pub fn export(&self, origin: (f32, f32)) -> Vec<StrokeData> {
+        let shift = |p: &Pt| Pt { x: p.x - origin.0, y: p.y - origin.1, r: p.r };
+        self.strokes.iter().map(|s| StrokeData { color: s.color, pts: s.pts.iter().map(shift).collect(), layer: s.layer }).collect()
+    }
+
+    /// Replace all strokes with `strokes` (dry), shifted by `+origin` and
+    /// scaled by `scale` (for thumbnails). Returns the area that changed.
+    pub fn replace(&mut self, strokes: &[StrokeData], origin: (f32, f32), scale: f32) -> DirtyRect {
+        let old = self.clear();
+        let place = |p: &Pt| Pt { x: origin.0 + p.x * scale, y: origin.1 + p.y * scale, r: (p.r * scale).max(0.6) };
+        for s in strokes.iter().filter(|s| !s.pts.is_empty()) {
+            let pts: Vec<Pt> = s.pts.iter().map(place).collect();
+            let layer = s.layer.min(MAX_LAYERS as u8 - 1);
+            self.strokes.push(Stroke { bbox: bbox_of(&pts), pts, color: s.color, wet: false, layer });
+        }
+        let current = self.current;
+        let layers = self.layers.clone();
+        self.set_layers(&layers, current);
+        self.strokes.iter().fold(old, |a, s| a.union(s.bbox))
+    }
+
+    /// Move every stroke by (`dx`, `dy`) (page scrolling).
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        for s in &mut self.strokes {
+            for p in &mut s.pts {
+                p.x += dx;
+                p.y += dy;
+            }
+            s.bbox = bbox_of(&s.pts);
+        }
+    }
+
+    /// Draw every visible stroke that overlaps `clip`, clipped to it, bottom
+    /// layer first.
     pub fn paint(&self, px: &mut [Bgrx], stride: usize, clip: DirtyRect) {
-        for s in self.strokes.iter().filter(|s| !s.bbox.intersect(clip).is_empty()) {
-            let color = match (s.wet, self.wet_style) {
-                (true, WetStyle::Black) => BLACK,
-                _ => s.color,
-            };
-            stamp(px, stride, clip, s.pts[0], color);
-            for pair in s.pts.windows(2) {
-                segment(px, stride, clip, pair[0], pair[1], color);
+        let top = self.strokes.iter().map(|s| s.layer).max().unwrap_or(0);
+        for layer in 0..=top {
+            if !self.visible(layer) {
+                continue;
+            }
+            for s in self.strokes.iter().filter(|s| s.layer == layer && !s.bbox.intersect(clip).is_empty()) {
+                let color = match (s.wet, self.wet_style) {
+                    (true, WetStyle::Black) => BLACK,
+                    _ => s.color,
+                };
+                polyline(px, stride, clip, &s.pts, color);
             }
         }
     }
 }
 
+/// Point spacing (panel px) along strokes where the eraser or a lasso cuts them.
+const CUT_STEP: f32 = 1.5;
+
+/// `pts` with extra points every [`CUT_STEP`] on segments for which `near`
+/// holds, so a cut can fall mid-segment.
+fn densify(pts: &[Pt], near: impl Fn(Pt, Pt) -> bool) -> Vec<Pt> {
+    let mut out = Vec::with_capacity(pts.len());
+    out.extend(pts.first().copied());
+    for pair in pts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let len = (b.x - a.x).hypot(b.y - a.y);
+        if len > CUT_STEP && near(a, b) {
+            let n = (len / CUT_STEP).ceil() as u32;
+            for i in 1..n {
+                let t = i as f32 / n as f32;
+                out.push(Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, r: a.r + (b.r - a.r) * t });
+            }
+        }
+        out.push(b);
+    }
+    out
+}
+
+fn distance_to_segment(c: (f32, f32), a: Pt, b: Pt) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((c.0 - a.x) * dx + (c.1 - a.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (a.x + dx * t - c.0).hypot(a.y + dy * t - c.1)
+}
+
+/// Even-odd rule; `poly` is closed implicitly.
+pub fn point_in_polygon(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len().wrapping_sub(1);
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[j]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// A stroke: a disc at the first point, then [`segment`]s.
+pub fn polyline(px: &mut [Bgrx], stride: usize, clip: DirtyRect, pts: &[Pt], color: Bgrx) {
+    if let Some(&p) = pts.first() {
+        stamp(px, stride, clip, p, color);
+    }
+    for pair in pts.windows(2) {
+        segment(px, stride, clip, pair[0], pair[1], color);
+    }
+}
+
 /// Stamp discs along `a → b`, close enough together to leave no gaps.
-fn segment(px: &mut [Bgrx], stride: usize, clip: DirtyRect, a: Pt, b: Pt, color: Bgrx) {
+pub fn segment(px: &mut [Bgrx], stride: usize, clip: DirtyRect, a: Pt, b: Pt, color: Bgrx) {
     let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
     let step = (a.r.min(b.r) * 0.5).max(0.5);
     let n = (len / step).ceil().max(1.0) as u32;
@@ -133,7 +463,36 @@ fn segment(px: &mut [Bgrx], stride: usize, clip: DirtyRect, a: Pt, b: Pt, color:
 }
 
 /// Fill an opaque disc, clipped to `clip`.
-fn stamp(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt, color: Bgrx) {
+pub fn stamp(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt, color: Bgrx) {
+    disc_rows(clip, p, |y, x0, x1| {
+        let row = y as usize * stride;
+        if let Some(span) = px.get_mut(row + x0 as usize..row + x1 as usize) {
+            span.fill(color);
+        }
+    });
+}
+
+/// A "soft" disc: one pixel in four set to `color`, on a fixed grid so
+/// overlapping discs don't thicken it. Stays readable as a light grey in a
+/// 1-bit fast refresh (the eraser's trail).
+pub fn stipple(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt, color: Bgrx) {
+    disc_rows(clip, p, |y, x0, x1| {
+        if y % 2 != 0 {
+            return;
+        }
+        let row = y as usize * stride;
+        for x in (x0 + (x0 & 1))..x1 {
+            if x % 2 == 0
+                && let Some(c) = px.get_mut(row + x as usize)
+            {
+                *c = color;
+            }
+        }
+    });
+}
+
+/// Call `row(y, x0, x1)` for each pixel row of the disc `p` inside `clip`.
+fn disc_rows(clip: DirtyRect, p: Pt, mut row: impl FnMut(u32, u32, u32)) {
     let area = bounds(p).intersect(clip);
     for y in area.y..area.bottom() {
         let dy = y as f32 + 0.5 - p.y;
@@ -144,9 +503,8 @@ fn stamp(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt, color: Bgrx) {
         let half = half.sqrt();
         let x0 = ((p.x - half).round().max(area.x as f32)) as u32;
         let x1 = ((p.x + half).round().min(area.right() as f32)) as u32;
-        let row = y as usize * stride;
-        if let Some(span) = px.get_mut(row + x0 as usize..row + x1.max(x0) as usize) {
-            span.fill(color);
+        if x1 > x0 {
+            row(y, x0, x1);
         }
     }
 }
@@ -210,6 +568,20 @@ mod tests {
     }
 
     #[test]
+    fn export_and_replace_round_trip() {
+        let mut ink = Ink::default();
+        ink.begin(pt(20.0, 30.0), BLACK);
+        ink.extend(pt(25.0, 30.0));
+        let saved = ink.export((10.0, 10.0));
+        assert_eq!(saved[0].pts[0], pt(10.0, 20.0));
+        let mut other = Ink::default();
+        let area = other.replace(&saved, (10.0, 10.0), 1.0);
+        assert!(area.contains(20.0, 30.0));
+        assert_eq!(other.export((0.0, 0.0))[0].pts, vec![pt(20.0, 30.0), pt(25.0, 30.0)]);
+        assert!(other.dry().is_empty(), "loaded ink is already dry");
+    }
+
+    #[test]
     fn erase_removes_touched_stroke_only() {
         let mut ink = Ink::default();
         ink.begin(pt(10.0, 10.0), BLACK);
@@ -220,5 +592,75 @@ mod tests {
         ink.paint(&mut px, W, ALL);
         assert_eq!(px[10 * W + 10], Bgrx::WHITE);
         assert_eq!(px[50 * W + 50], BLACK);
+    }
+
+    #[test]
+    fn erase_cuts_a_hole_and_keeps_both_ends() {
+        // One long segment (two points), cut in the middle.
+        let mut ink = Ink::default();
+        ink.begin(pt(4.0, 30.0), BLACK);
+        ink.extend(pt(60.0, 30.0));
+        let area = ink.erase_at(32.0, 30.0, 8.0);
+        assert!(area.contains(32.0, 30.0));
+        assert!(area.w < 40, "repaints around the eraser, not the whole stroke: {area:?}");
+        let mut px = vec![Bgrx::WHITE; W * W];
+        ink.paint(&mut px, W, ALL);
+        assert_eq!(px[30 * W + 32], Bgrx::WHITE, "centre erased");
+        assert_eq!(px[30 * W + 27], Bgrx::WHITE, "the whole disc, not just the centre");
+        assert_eq!(px[30 * W + 8], BLACK, "left end kept");
+        assert_eq!(px[30 * W + 56], BLACK, "right end kept");
+        let saved = ink.export((0.0, 0.0));
+        assert_eq!(saved.len(), 2, "split into two strokes");
+        assert!(saved.iter().all(|s| s.pts.iter().all(|p| (p.x - 32.0).abs() >= 8.0)));
+    }
+
+    #[test]
+    fn layers_order_hide_and_limit_editing() {
+        let red = Bgrx::new(255, 0, 0);
+        let mut ink = Ink::default();
+        ink.begin(pt(20.0, 20.0), BLACK);
+        assert!(ink.add_layer());
+        assert_eq!(ink.current_layer(), 1);
+        ink.begin(pt(20.0, 20.0), red);
+        let mut px = vec![Bgrx::WHITE; W * W];
+        ink.paint(&mut px, W, ALL);
+        assert_eq!(px[20 * W + 20], red, "upper layer on top");
+        assert!(!ink.set_layer_visible(1, false).is_empty());
+        let mut px = vec![Bgrx::WHITE; W * W];
+        ink.paint(&mut px, W, ALL);
+        assert_eq!(px[20 * W + 20], BLACK, "hidden layer is not painted");
+        assert!(ink.erase_at(20.0, 20.0, 5.0).is_empty(), "hidden current layer can't be erased");
+        ink.set_layer_visible(1, true);
+        ink.set_current_layer(0);
+        ink.erase_at(20.0, 20.0, 5.0);
+        assert_eq!(ink.export((0.0, 0.0)).iter().map(|s| s.layer).collect::<Vec<_>>(), [1], "only layer 0 was erased");
+        // Move the remaining (layer 1) stroke's layer down: it becomes layer 0.
+        ink.set_current_layer(1);
+        ink.move_layer(-1);
+        assert_eq!((ink.current_layer(), ink.export((0.0, 0.0))[0].layer), (0, 0));
+        ink.delete_layer();
+        assert_eq!((ink.layers().len(), ink.len()), (1, 0));
+    }
+
+    #[test]
+    fn lasso_selects_whole_strokes_or_cuts_them() {
+        let square = [(10.0, 10.0), (40.0, 10.0), (40.0, 50.0), (10.0, 50.0)];
+        let mut ink = Ink::default();
+        ink.begin(pt(20.0, 20.0), BLACK);
+        ink.extend(pt(30.0, 20.0));
+        ink.begin(pt(20.0, 30.0), BLACK);
+        ink.extend(pt(60.0, 30.0));
+        let picked = ink.select_lasso(&square, false);
+        assert_eq!(picked, 1..2, "only the stroke mostly inside");
+        assert_eq!(ink.points(1)[0], pt(20.0, 20.0));
+
+        let mut ink = Ink::default();
+        ink.begin(pt(20.0, 30.0), BLACK);
+        ink.extend(pt(60.0, 30.0));
+        let picked = ink.select_lasso(&square, true);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(ink.len(), 2, "cut in two at the lasso edge");
+        assert!(ink.points(picked.start).iter().all(|p| p.x <= 40.0));
+        assert!(ink.points(0).iter().all(|p| p.x > 40.0));
     }
 }

@@ -175,11 +175,11 @@ impl Touch {
     }
 }
 
-/// Power key press → Quit.
+/// Power key press/release (autorepeat ignored).
 pub fn poll_power(dev: &mut EvDev, buf: &mut Vec<Event>, out: &mut Vec<InputEvent>) {
     buf.clear();
     let _ = dev.read_into(buf);
-    if buf.iter().any(|e| e.kind == ev::EV_KEY && e.code == ev::KEY_POWER && e.value == 1) {
-        out.push(InputEvent::Quit);
+    for e in buf.iter().filter(|e| e.kind == ev::EV_KEY && e.code == ev::KEY_POWER && e.value != 2) {
+        out.push(InputEvent::PowerKey { pressed: e.value == 1 });
     }
 }

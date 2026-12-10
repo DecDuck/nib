@@ -1,0 +1,80 @@
+// Top bar of the shell pages: menu + wordmark on the left (opens the
+// sidebar), clock in the middle, status cluster on the right (opens the
+// quick-actions dropdown). Nothing inverts while those are open: the open
+// panel is the state (AGENTS.md rule 2).
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Wordmark } from "brand.slint";
+import { BatteryGlyph } from "widgets.slint";
+import { Net } from "data.slint";
+
+export component StatusBar inherits Rectangle {
+    in property <string> time;
+    in property <int> battery-percent;
+    in property <bool> battery-charging;
+    callback menu();
+    callback quick();
+    height: Theme.status-height;
+    background: Theme.paper;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Rectangle {
+            width: 130px;
+            HorizontalLayout {
+                padding-left: 8px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { name: "menu"; size: 22px; }
+                }
+                Wordmark { size: 24px; }
+            }
+            TouchArea { clicked => { root.menu(); } }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle {
+            width: 200px;
+            HorizontalLayout {
+                alignment: end;
+                padding-right: 8px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { name: Net.on && Net.state == "connected" ? "wifi" : "wifi-off"; size: 20px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    BatteryGlyph { percent: root.battery-percent; charging: root.battery-charging; }
+                }
+                Text {
+                    text: root.battery-percent + "%" + (root.battery-charging ? "+" : "");
+                    font-size: Theme.font-body;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Icon { name: "chevron-down"; size: 16px; }
+                }
+            }
+            TouchArea { clicked => { root.quick(); } }
+        }
+    }
+
+    Text {
+        text: root.time;
+        font-size: Theme.font-body;
+        font-weight: 700;
+        x: (parent.width - self.width) / 2;
+        height: parent.height;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        y: parent.height - Theme.stroke;
+        height: Theme.stroke;
+        background: Theme.ink;
+    }
+}

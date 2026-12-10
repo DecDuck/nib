@@ -1,0 +1,82 @@
+// Large left drawer under the status bar: navigation, pinned apps, pinned
+// views, settings. No current-page marker: the page is visible beside it.
+import { Theme, Entry } from "theme.slint";
+import { Shell } from "data.slint";
+import { ListRow, SectionHeader } from "widgets.slint";
+
+export component Sidebar inherits Rectangle {
+    in property <string> backend;
+    callback open(Entry);
+    width: 340px;
+    background: Theme.paper;
+
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 10px;
+
+        ListRow {
+            icon: "home"; title: "Home"; divider: false; inset: 8px;
+            clicked => { root.open({ id: "home", name: "Home", icon: "home", kind: "page" }); }
+        }
+        ListRow {
+            icon: "folder"; title: "My files"; divider: false; inset: 8px;
+            clicked => { root.open({ id: "files", name: "My files", icon: "folder", kind: "page" }); }
+        }
+        ListRow {
+            icon: "notebook"; title: "Quick sheet"; divider: false; inset: 8px;
+            clicked => { root.open({ id: "notebook", name: "Quick sheet", icon: "notebook", kind: "page" }); }
+        }
+
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 6px;
+            SectionHeader { text: "PINNED"; action: "Edit"; }
+        }
+        for e in Shell.pinned: ListRow {
+            icon: e.icon; title: e.name; divider: false; inset: 8px;
+            trailing: e.kind == "app" ? "app" : "";
+            clicked => { root.open(e); }
+        }
+
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 6px;
+            SectionHeader { text: "VIEWS"; action: "Edit"; }
+        }
+        for e in Shell.views: ListRow {
+            icon: e.icon; title: e.name; divider: false; inset: 8px;
+            clicked => { root.open(e); }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        Rectangle { height: 1px; background: Theme.line; }
+        ListRow {
+            icon: "settings"; title: "Settings"; divider: false; inset: 8px;
+            clicked => { root.open({ id: "settings", name: "Settings", icon: "settings", kind: "page" }); }
+        }
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            Text {
+                text: "nib 0.1 · " + root.backend;
+                font-size: Theme.font-small;
+                color: Theme.muted;
+            }
+        }
+    }
+
+    // Right edge: ink rule plus hard shadow strip.
+    Rectangle {
+        x: parent.width;
+        width: Theme.shadow;
+        background: Theme.ink;
+    }
+    Rectangle {
+        x: parent.width - Theme.stroke;
+        width: Theme.stroke;
+        background: Theme.ink;
+    }
+}

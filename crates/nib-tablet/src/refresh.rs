@@ -16,6 +16,8 @@ pub enum Refresh {
     Mono,
     /// Contains colour: colour partial update.
     Color,
+    /// Whole-screen cleanup (sleep screen, wake): flashes, clears ghosting.
+    Full,
 }
 
 /// Inspect `rect` of `pixels` (row stride `stride` pixels) and pick a refresh.

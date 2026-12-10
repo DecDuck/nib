@@ -65,6 +65,7 @@ impl Display for QuillDisplay {
             (false, Refresh::Fast) => Waveform::MonoFast,
             (false, Refresh::Color) => Waveform::Color,
             (false, Refresh::Mono) => Waveform::MonoQuality,
+            (false, Refresh::Full) => Waveform::ColorFull,
         };
         let rect = Rect::new(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32);
         self.quill.swap(rect, waveform);
@@ -83,7 +84,7 @@ impl Display for QuillDisplay {
         }
         // Log contacts (not moves) so axis orientation can be checked from the log.
         for e in out.iter() {
-            if matches!(e, InputEvent::PointerDown { .. } | InputEvent::PenDown { .. } | InputEvent::Quit) {
+            if matches!(e, InputEvent::PointerDown { .. } | InputEvent::PenDown { .. } | InputEvent::PowerKey { .. }) {
                 eprintln!("nib-tablet: input {e:?}");
             }
         }

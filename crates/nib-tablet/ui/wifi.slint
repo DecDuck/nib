@@ -1,0 +1,132 @@
+// Wi-Fi: the Settings pane (radio, status, networks in range) and the join
+// dialog with its password field and keyboard. State lives in `Net`
+// (data.slint), filled from NetworkManager by src/wifi_ui.rs.
+import { Theme, WifiNet } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Net } from "data.slint";
+import { Card, IconButton, SectionHeader, TextButton, TextField, Toggle } from "widgets.slint";
+import { Keyboard } from "keyboard.slint";
+
+/// Signal strength as four bars, the filled ones in ink.
+export component SignalGlyph inherits Rectangle {
+    in property <int> strength;
+    property <int> bars: root.strength >= 75 ? 4 : root.strength >= 50 ? 3 : root.strength >= 25 ? 2 : 1;
+    width: 22px;
+    height: 18px;
+    for i in 4: Rectangle {
+        x: i * 6px;
+        y: parent.height - self.height;
+        width: 4px;
+        height: 6px + i * 4px;
+        background: i < root.bars ? Theme.ink : Theme.line;
+    }
+}
+
+component NetworkRow inherits Rectangle {
+    in property <WifiNet> net;
+    height: Theme.row-detail;
+    property <string> detail: root.net.active && Net.state == "connected" ? "Connected"
+        : root.net.active && Net.state == "connecting" ? "Connecting…"
+        : root.net.saved ? "Saved"
+        : root.net.secure ? "Secured" : "Open";
+    TouchArea { clicked => { Net.pick(root.net); } }
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout { alignment: center; SignalGlyph { strength: root.net.strength; } }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.net.ssid; font-size: Theme.font-body; font-weight: root.net.active ? 700 : 400; overflow: elide; }
+            Text { text: root.detail; font-size: Theme.font-small; color: Theme.muted; }
+        }
+        if root.net.secure: VerticalLayout { alignment: center; Icon { name: "lock"; size: 18px; color: Theme.muted; } }
+        if root.net.active && Net.state != "failed": VerticalLayout {
+            alignment: center;
+            TextButton { text: "Disconnect"; clicked => { Net.disconnect(); } }
+        }
+        if root.net.saved && !root.net.active: VerticalLayout {
+            alignment: center;
+            TextButton { text: "Forget"; clicked => { Net.forget(root.net.ssid); } }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+}
+
+/// Settings > Wi-Fi.
+export component WifiPane inherits VerticalLayout {
+    alignment: start;
+    Rectangle {
+        height: Theme.row-detail;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: "Wi-Fi"; font-size: Theme.font-body; }
+                Text { text: Net.status-text(); font-size: Theme.font-small; color: Theme.muted; overflow: elide; }
+            }
+            if Net.state == "failed": VerticalLayout {
+                alignment: center;
+                TextButton { text: "Enter password"; clicked => { Net.ask(Net.ssid); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle { on <=> Net.on; toggled(v) => { Net.set-enabled(v); } }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    }
+    if Net.on: SectionHeader {
+        text: "NETWORKS";
+        action: "Scan";
+        action-clicked => { Net.scan(); }
+    }
+    if Net.on: VerticalLayout {
+        for n in Net.networks: NetworkRow { net: n; }
+    }
+    if Net.on && Net.networks.length == 0: Text {
+        text: "Looking for networks…";
+        font-size: Theme.font-body;
+        color: Theme.muted;
+        height: Theme.row;
+        vertical-alignment: center;
+    }
+}
+
+/// "Join <network>": password, show/hide, keyboard, Cancel / Join.
+export component WifiJoin inherits Card {
+    in property <length> available-width;
+    property <bool> show;
+    width: root.available-width;
+    height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        padding: Theme.pad;
+        spacing: 10px;
+        Text { text: "Join " + Net.join-ssid; font-size: Theme.font-title; font-weight: 800; overflow: elide; }
+        Text { text: "Password"; font-size: Theme.font-small; font-weight: 700; color: Theme.muted; }
+        HorizontalLayout {
+            spacing: 8px;
+            TextField {
+                horizontal-stretch: 1;
+                text: Net.password;
+                masked: !root.show;
+            }
+            IconButton { icon: root.show ? "eye-off" : "eye"; clicked => { root.show = !root.show; } }
+        }
+        Keyboard { key(k) => { Net.key(k); } }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: end;
+            TextButton { text: "Cancel"; clicked => { Net.join-open = false; } }
+            TextButton {
+                text: "Join";
+                icon: "wifi";
+                clicked => {
+                    Net.join-open = false;
+                    Net.join(Net.join-ssid, Net.password);
+                }
+            }
+        }
+    }
+}

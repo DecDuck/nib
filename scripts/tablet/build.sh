@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-build libquill.so + nib-tablet (release) for the Paper Pro.
 # Runs on Linux/WSL with Debian/Ubuntu cross tools:
-#   apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qt6-base-dev:arm64
+#   apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qt6-base-dev:arm64 libclang-dev
 #   rustup target add aarch64-unknown-linux-gnu
 #
 # Env:
@@ -71,9 +71,16 @@ chmod +x "$WRAP"
 
 echo "==> nib-tablet (release, $TARGET)"
 cd "$ROOT"
+# MuPDF (the reader feature) is C built by mupdf-sys: cc picks the cross
+# compiler from the CC_/CXX_/AR_ target variables, MuPDF's Makefile embeds its
+# fonts with $LD, and bindgen (needs libclang-dev) parses headers for the target.
 QUILL_LIB_DIR=$WORK/quill-build QSGEPAPER_LIB_DIR=$LINK \
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=$WRAP \
-    cargo build -p nib-tablet --release --no-default-features --features device --target $TARGET
+CC_aarch64_unknown_linux_gnu=$CC_LINK CXX_aarch64_unknown_linux_gnu=$CXX \
+AR_aarch64_unknown_linux_gnu=${AR_AARCH64:-aarch64-linux-gnu-ar} LD=${LD_AARCH64:-aarch64-linux-gnu-ld} \
+CFLAGS_aarch64_unknown_linux_gnu="$CPU_FLAGS" CXXFLAGS_aarch64_unknown_linux_gnu="$CPU_FLAGS" \
+BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu="--sysroot=${CROSS_SYSROOT:-/usr/aarch64-linux-gnu}" \
+    cargo build -p nib-tablet --release --no-default-features --features device,reader --target $TARGET
 
 cp "$CARGO_TARGET_DIR/$TARGET/release/nib-tablet" "$WORK/quill-build/libquill.so" "$DIST/"
 cp "$ROOT/scripts/tablet/run-nib.sh" "$DIST/"

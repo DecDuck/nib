@@ -1,7 +1,7 @@
 //! Desktop simulator: renders into the same BGRX panel buffer the tablet uses
 //! and shows it, downscaled, in a window. Logs each dirty rect and the
 //! refresh class the device would use.
-//! Left mouse = touch, right mouse = pen, Shift + right = eraser, Esc = quit.
+//! Left mouse = touch, right mouse = pen, Shift + right = eraser, P = power key, Esc = quit.
 
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ pub struct SimDisplay {
     window: Window,
     mouse_down: bool,
     pen_down: bool,
+    power_down: bool,
     last_mouse: Option<(f32, f32)>,
 }
 
@@ -36,6 +37,7 @@ impl SimDisplay {
             window,
             mouse_down: false,
             pen_down: false,
+            power_down: false,
             last_mouse: None,
         })
     }
@@ -118,6 +120,11 @@ impl Display for SimDisplay {
             _ => {}
         }
         self.poll_pen(pos, out);
+        let power = self.window.is_key_down(Key::P);
+        if power != self.power_down {
+            out.push(InputEvent::PowerKey { pressed: power });
+            self.power_down = power;
+        }
         self.mouse_down = down && pos.is_some();
         self.last_mouse = pos;
     }

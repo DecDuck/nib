@@ -4,6 +4,7 @@ members = [
     "crates/nib-server",
     "crates/nib-client",
     "crates/nib-e2e",
+    "crates/nib-system",
     "crates/nib-tablet",
     "crates/quill",
     "crates/quill-sys",
@@ -39,8 +40,8 @@ progenitor-client = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Software renderer only: no winit/femtovg. Text via system fonts.
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts"] }
+# Software renderer only: no winit/femtovg. Text via system fonts; paths for vector icons.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts", "software-renderer-path"] }
 slint-build = "1.19"
 syn = "3"
 tokio = { version = "1", features = ["full"] }
@@ -48,5 +49,6 @@ uuid = { version = "1", features = ["serde", "v4"] }
 
 nib-server = { path = "crates/nib-server" }
 nib-client = { path = "crates/nib-client" }
+nib-system = { path = "crates/nib-system" }
 quill = { path = "crates/quill" }
 quill-sys = { path = "crates/quill-sys" }

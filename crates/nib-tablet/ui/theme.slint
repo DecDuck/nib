@@ -1,0 +1,87 @@
+// Design tokens. Monochrome chrome (e-paper friendly, no ghosting from
+// greys flashing); colour is reserved for the brand mark and for ink.
+
+export global Theme {
+    out property <color> ink: #000000;
+    out property <color> paper: #ffffff;
+    out property <color> muted: #6b6b6b;
+    out property <color> line: #c8c8c8;
+    out property <color> fill: #f0f0f0;
+    out property <color> brand: #d84315;
+    out property <color> danger: #d32f2f;
+
+    // Tight and square: small radii, compact spacing (see AGENTS.md).
+    out property <length> radius: 4px;
+    out property <length> radius-small: 2px;
+    out property <length> pad: 16px;
+    out property <length> gap: 10px;
+    out property <length> stroke: 2px;
+    out property <length> status-height: 48px;
+    /// Square touch target for icon buttons (about 7 mm on the panel).
+    out property <length> control: 44px;
+    /// List row height without / with a detail line.
+    out property <length> row: 48px;
+    out property <length> row-detail: 58px;
+    /// Hard offset shadow under floating panels (no blur: crisp on e-ink).
+    out property <length> shadow: 4px;
+
+    out property <length> font-small: 14px;
+    out property <length> font-body: 17px;
+    out property <length> font-large: 21px;
+    out property <length> font-title: 28px;
+}
+
+export global Palette {
+    // Saturated colours read best on the Paper Pro's colour e-ink.
+    out property <[color]> accents: [#000000, #d32f2f, #f57c00, #fbc02d, #388e3c, #1976d2, #7b1fa2];
+}
+
+/// Where a shell entry leads. `page`: a built-in page; `app`: an app (a
+/// placeholder for now); `view`: a filtered file list.
+export struct Entry {
+    id: string,
+    name: string,
+    icon: string,
+    kind: string,
+}
+
+export struct FileEntry {
+    name: string,
+    /// Library path, `/`-separated (e.g. "Work/Notebook 1.ink").
+    path: string,
+    /// folder | notebook | document
+    kind: string,
+    detail: string,
+    starred: bool,
+    /// Notebook preview (strokes on transparent), empty for other kinds.
+    thumb: image,
+    icon: string,
+    /// File-type label on document cards ("PDF"), "" for none.
+    badge: string,
+    /// The app that opens it (`Entry.id`) and how: edit | read. See
+    /// src/filetypes.rs.
+    app: string,
+    app-name: string,
+    mode: string,
+}
+
+/// A registered file type, for Settings > File types.
+export struct FileType {
+    ext: string,
+    label: string,
+    icon: string,
+    app-name: string,
+    mode: string,
+}
+
+/// A Wi-Fi network in range (see nib-system's `WifiNetwork`).
+export struct WifiNet {
+    ssid: string,
+    /// 0..100
+    strength: int,
+    secure: bool,
+    saved: bool,
+    active: bool,
+}
+
+export enum Page { home, files, settings, notebook, placeholder }

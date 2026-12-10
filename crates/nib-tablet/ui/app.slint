@@ -1,114 +1,387 @@
-// nib tablet shell. Laid out in logical pixels (810x1080 at scale factor 2).
-// E-paper rules: no animations, no hover states, high contrast.
+// nib shell. Laid out in logical pixels (810x1080 at scale factor 2).
+// Design rules for e-ink are in AGENTS.md.
+//
+//   shell pages    StatusBar + Home | Files | Settings
+//   apps           full screen: Notebook | placeholder apps
+//   QuickPanel     dropdown from the top (status cluster, or swipe down anywhere)
+//   Sidebar        left drawer under the status bar
+//   TemplatePicker "New notebook" modal
+// Inter (SIL OFL 1.1, fonts/Inter-LICENSE.txt), embedded so the device's
+// fontconfig is never consulted.
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-Bold.ttf";
+import "fonts/Inter-ExtraBold.ttf";
+import { Theme, Palette, Entry, FileEntry, FileType, Page, WifiNet } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Logo } from "brand.slint";
+import { Shell, Net } from "data.slint";
+import { TextButton } from "widgets.slint";
+import { StatusBar } from "statusbar.slint";
+import { QuickPanel } from "quick.slint";
+import { Sidebar } from "sidebar.slint";
+import { HomePage } from "home.slint";
+import { FilesPage } from "files.slint";
+import { SettingsPage } from "settings.slint";
+import { NotebookPage, LayerRow } from "notebook.slint";
+import { TemplatePicker } from "templates.slint";
+import { WifiJoin } from "wifi.slint";
 
-export global Palette {
-    // Saturated colours read best on the Paper Pro's colour e-ink.
-    out property <[color]> accents: [#000000, #d32f2f, #f57c00, #fbc02d, #388e3c, #1976d2, #7b1fa2];
-    out property <color> ink: #000000;
-    out property <color> paper: #ffffff;
-    out property <color> muted: #707070;
-}
+export { Palette, Shell, Net, Page, Entry, FileEntry, FileType, WifiNet, LayerRow }
 
-component Swatch inherits Rectangle {
-    in property <color> fill;
-    in property <bool> selected;
-    callback clicked();
-    width: 80px;
-    height: 80px;
-    border-radius: 12px;
-    background: fill;
-    border-width: selected ? 6px : 2px;
-    border-color: selected && fill == Palette.ink ? Palette.muted : Palette.ink;
-    TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
-component TapButton inherits Rectangle {
-    in property <string> text;
-    callback clicked();
-    height: 88px;
-    width: 220px;
-    border-radius: 16px;
-    border-width: 3px;
-    border-color: Palette.ink;
-    background: touch.pressed ? Palette.ink : Palette.paper;
-    Text {
-        text: root.text;
-        font-size: 32px;
-        font-weight: 700;
-        color: touch.pressed ? Palette.paper : Palette.ink;
-    }
-    touch := TouchArea {
-        clicked => { root.clicked(); }
+component PlaceholderPage inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    in property <string> detail;
+    callback back();
+    background: Theme.paper;
+    VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        HorizontalLayout { alignment: center; Icon { name: root.icon; size: 72px; } }
+        Text { text: root.title; font-size: Theme.font-title; font-weight: 800; horizontal-alignment: center; }
+        if root.detail != "": Text { text: root.detail; font-size: Theme.font-body; horizontal-alignment: center; }
+        Text { text: "This app is a placeholder. Swipe down from the top for the menu."; font-size: Theme.font-body; color: Theme.muted; horizontal-alignment: center; }
+        HorizontalLayout { alignment: center; TextButton { text: "Back to home"; icon: "home"; clicked => { root.back(); } } }
     }
 }
 
 export component AppWindow inherits Window {
-    in-out property <int> accent-index: 1;
+    in-out property <Page> page: Page.home;
+    in-out property <bool> sidebar-open;
+    in-out property <bool> quick-open;
+    in-out property <int> accent-index: 0;
+    in-out property <int> brush-index;
+    in-out property <int> size-percent: 100;
+    in-out property <bool> eraser-tool;
+    in-out property <bool> select-tool;
+    in-out property <bool> select-area;
+    // The open notebook's layers, top first, and the current one (Rust).
+    in property <[LayerRow]> layers: [{ index: 0, visible: true }];
+    in property <int> current-layer;
+    callback layer-op(string, int);
+    // A document open in the notebook (set by Rust): see notebook.slint.
+    in property <bool> reader;
+    in property <image> page-image;
+    in property <int> doc-page;
+    in property <int> doc-pages;
+    in property <bool> reflowable;
+    in property <int> font-size;
+    in property <bool> has-notes;
+    in property <string> reader-error;
+    in-out property <bool> annotate;
+    callback reader-turn(int);
+    callback reader-go-to(int);
+    callback reader-font-step(int);
+    // Fingers scroll the notebook page (off: they are palms and ignored).
+    in-out property <bool> move-tool;
+    in-out property <bool> files-grid: true;
+    in-out property <int> settings-section: 1;
     in property <string> backend: "unknown";
-    callback clear-ink();
+    in property <string> time: "--:--";
+    in property <string> date: "Today";
+    in property <int> battery-percent: 0;
+    in property <bool> battery-charging: false;
+    // Cable connected (may be true while not charging, e.g. when full).
+    in property <bool> battery-plugged: false;
+    in property <int> light-percent: 0;
+    in property <bool> sleeping: false;
+    callback light-step(int);
+    callback light-set(int);
+    callback sleep-now();
+    callback full-refresh();
+    // Library (handled in src/library_ui.rs). Paths are library-relative.
+    callback show-folder(string);
+    callback show-view(string, string);
+    callback folder-up();
+    callback open-notebook(string, string);
+    /// (folder, template id)
+    callback new-notebook(string, string);
 
-    // Ink area in logical pixels, read by Rust to clip pen strokes.
-    out property <length> canvas-x: canvas.absolute-position.x + canvas.border-width;
-    out property <length> canvas-y: canvas.absolute-position.y + canvas.border-width;
-    out property <length> canvas-width: canvas.width - 2 * canvas.border-width;
-    out property <length> canvas-height: canvas.height - 2 * canvas.border-width;
+    // Apps take the whole screen; shell pages have the status bar.
+    out property <bool> fullscreen: root.page == Page.notebook || root.page == Page.placeholder;
 
-    property <color> accent: Palette.accents[root.accent-index];
+    // Ink area in logical pixels, and whether the pen may ink it now.
+    out property <length> canvas-x: notebook.canvas-x;
+    out property <length> canvas-y: notebook.canvas-y;
+    out property <length> canvas-width: notebook.canvas-width;
+    out property <length> canvas-height: notebook.canvas-height;
+    out property <bool> canvas-live: root.page == Page.notebook && !root.sidebar-open && !root.quick-open && !root.sleeping && !root.picker-open && !Net.join-open && !notebook.overlay-open;
+    out property <length> ink-hole-x: notebook.ink-hole-x;
+    out property <length> ink-hole-y: notebook.ink-hole-y;
+    out property <length> ink-hole-width: notebook.ink-hole-width;
+    out property <length> ink-hole-height: notebook.ink-hole-height;
+    out property <length> flyout-hole-x: notebook.flyout-hole-x;
+    out property <length> flyout-hole-y: notebook.flyout-hole-y;
+    out property <length> flyout-hole-width: notebook.flyout-hole-width;
+    out property <length> flyout-hole-height: notebook.flyout-hole-height;
+    // Set by Rust when a notebook is loaded or scrolled.
+    in property <string> notebook-template: "blank";
+    in property <length> notebook-scroll;
 
-    background: Palette.paper;
+    property <string> app-title;
+    property <string> app-icon;
+    property <string> app-detail;
+    in-out property <string> files-title: "My files";
+    // Folder shown on the files page ("" = root, or a view).
+    in-out property <string> files-path;
+    in-out property <string> notebook-title: "Quick sheet";
+    in property <string> home-summary;
+    in-out property <bool> picker-open;
+    property <string> picker-folder;
 
-    VerticalLayout {
-        padding: 32px;
-        spacing: 24px;
+    public function open(e: Entry) {
+        root.sidebar-open = false;
+        root.quick-open = false;
+        if e.kind == "view" {
+            root.show-view(e.id, e.name);
+            root.page = Page.files;
+        } else if e.id == "home" {
+            root.page = Page.home;
+        } else if e.id == "files" {
+            root.show-folder("");
+            root.page = Page.files;
+        } else if e.id == "settings" {
+            root.page = Page.settings;
+        } else if e.id == "notebook" {
+            // Named notebooks (Quick sheet, pinned) live in the root folder.
+            root.open-notebook(e.name + ".ink", e.name);
+            root.notebook-title = e.name;
+            root.reset-notebook-tools();
+            root.page = Page.notebook;
+        } else {
+            root.app-title = e.name;
+            root.app-icon = e.icon;
+            root.app-detail = "";
+            root.page = Page.placeholder;
+        }
+    }
 
-        HorizontalLayout {
-            spacing: 24px;
-            Text {
-                text: "nib";
-                font-size: 72px;
-                font-weight: 800;
-                color: root.accent;
-                vertical-alignment: center;
+    public function open-file(f: FileEntry) {
+        if f.kind == "folder" {
+            root.show-folder(f.path);
+            root.page = Page.files;
+        } else if f.app == "notebook" {
+            // Notebooks (edit) and documents (read): Rust tells them apart.
+            root.open-notebook(f.path, f.name);
+            root.notebook-title = f.name;
+            root.reset-notebook-tools();
+            root.page = Page.notebook;
+        } else {
+            // Routed by file type (src/filetypes.rs); these apps are
+            // placeholders for now.
+            root.app-title = f.app-name + ": " + f.name;
+            root.app-icon = f.icon;
+            root.app-detail = "Opens " + f.badge + " files in " + f.mode + " mode.";
+            root.page = Page.placeholder;
+        }
+    }
+
+    /// A notebook opens with its strip collapsed and fingers ignored.
+    function reset-notebook-tools() {
+        notebook.tools-open = false;
+        notebook.menu = "";
+        notebook.size-open = false;
+        notebook.reader-menu = false;
+        notebook.go-to-open = false;
+        notebook.font-warning = false;
+        root.annotate = false;
+        root.move-tool = false;
+    }
+
+    /// Settings > Wi-Fi (the quick panel's Wi-Fi tile).
+    public function open-wifi() {
+        root.open({ id: "settings", name: "Settings", icon: "settings", kind: "page" });
+        root.settings-section = 0;
+    }
+
+    /// The + buttons: pick a template, then create in `folder`.
+    public function ask-template(folder: string) {
+        root.picker-folder = folder;
+        root.picker-open = true;
+    }
+
+    background: Theme.paper;
+    default-font-size: Theme.font-body;
+    default-font-family: "Inter";
+
+    if !root.fullscreen: VerticalLayout {
+        StatusBar {
+            time: root.time;
+            battery-percent: root.battery-percent;
+            battery-charging: root.battery-charging;
+            menu => {
+                root.quick-open = false;
+                root.sidebar-open = !root.sidebar-open;
             }
-            Text {
-                text: "pen draws · touch taps · " + root.backend;
-                font-size: 24px;
-                color: Palette.muted;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
+            quick => {
+                root.sidebar-open = false;
+                root.quick-open = !root.quick-open;
             }
         }
-
-        HorizontalLayout {
-            spacing: 18px;
-            alignment: start;
-            for c[i] in Palette.accents: Swatch {
-                fill: c;
-                selected: i == root.accent-index;
-                clicked => { root.accent-index = i; }
-            }
-        }
-
-        canvas := Rectangle {
+        Rectangle {
             vertical-stretch: 1;
-            border-width: 3px;
-            border-color: root.accent;
-            background: Palette.paper;
+            if root.page == Page.home: HomePage {
+                width: 100%;
+                height: 100%;
+                date: root.date;
+                summary: root.home-summary;
+                grid <=> root.files-grid;
+                open(e) => { root.open(e); }
+                open-file(f) => { root.open-file(f); }
+                new-notebook => { root.ask-template(""); }
+            }
+            if root.page == Page.files: FilesPage {
+                width: 100%;
+                height: 100%;
+                title: root.files-title;
+                path: root.files-path;
+                files: Shell.files;
+                grid <=> root.files-grid;
+                open(f) => { root.open-file(f); }
+                up => { root.folder-up(); }
+                new => { root.ask-template(root.files-path); }
+            }
+            if root.page == Page.settings: SettingsPage {
+                width: 100%;
+                height: 100%;
+                section <=> root.settings-section;
+                battery-percent: root.battery-percent;
+                battery-charging: root.battery-charging;
+                battery-plugged: root.battery-plugged;
+                light-percent: root.light-percent;
+                backend: root.backend;
+                light-step(d) => { root.light-step(d); }
+                light-set(v) => { root.light-set(v); }
+            }
         }
+    }
 
-        HorizontalLayout {
-            alignment: space-between;
-            TapButton {
-                text: "Clear";
-                clicked => { root.clear-ink(); }
+    if root.page == Page.placeholder: PlaceholderPage {
+        title: root.app-title;
+        icon: root.app-icon;
+        detail: root.app-detail;
+        back => { root.page = Page.home; }
+    }
+    // Full window and always instantiated, so the canvas geometry (which
+    // saved ink is relative to) never changes with the page.
+    notebook := NotebookPage {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        visible: root.page == Page.notebook;
+        title: root.notebook-title;
+        template: root.notebook-template;
+        scroll: root.notebook-scroll;
+        accent-index <=> root.accent-index;
+        brush-index <=> root.brush-index;
+        size-percent <=> root.size-percent;
+        eraser <=> root.eraser-tool;
+        select-tool <=> root.select-tool;
+        select-area <=> root.select-area;
+        layers: root.layers;
+        current-layer: root.current-layer;
+        layer-op(op, i) => { root.layer-op(op, i); }
+        reader: root.reader;
+        page-image: root.page-image;
+        page: root.doc-page;
+        pages: root.doc-pages;
+        reflowable: root.reflowable;
+        font-size: root.font-size;
+        has-notes: root.has-notes;
+        reader-error: root.reader-error;
+        annotate <=> root.annotate;
+        turn(d) => { root.reader-turn(d); }
+        go-to(p) => { root.reader-go-to(p); }
+        font-step(d) => { root.reader-font-step(d); }
+        move-tool <=> root.move-tool;
+        exit => { root.page = Page.home; }
+    }
+
+    if root.quick-open: TouchArea {
+        clicked => { root.quick-open = false; }
+    }
+    if root.quick-open: QuickPanel {
+        x: parent.width - self.width - 12px;
+        y: root.fullscreen ? 12px : Theme.status-height + 6px;
+        battery-percent: root.battery-percent;
+        battery-charging: root.battery-charging;
+        battery-plugged: root.battery-plugged;
+        light-percent: root.light-percent;
+        light-step(d) => { root.light-step(d); }
+        light-set(v) => { root.light-set(v); }
+        open-wifi => { root.open-wifi(); }
+        open-battery => {
+            root.open({ id: "settings", name: "Settings", icon: "settings", kind: "page" });
+            root.settings-section = 2;
+        }
+        go-home => { root.open({ id: "home", name: "Home", icon: "home", kind: "page" }); }
+        sleep-now => {
+            root.quick-open = false;
+            root.sleep-now();
+        }
+        full-refresh => {
+            root.quick-open = false;
+            root.full-refresh();
+        }
+        open-settings => { root.open({ id: "settings", name: "Settings", icon: "settings", kind: "page" }); }
+    }
+
+    // Under the status bar, so the bar stays put and its menu button closes it.
+    if root.sidebar-open: TouchArea {
+        y: Theme.status-height;
+        height: parent.height - Theme.status-height;
+        clicked => { root.sidebar-open = false; }
+    }
+    if root.sidebar-open: Sidebar {
+        x: 0;
+        y: Theme.status-height;
+        height: parent.height - Theme.status-height;
+        backend: root.backend;
+        open(e) => { root.open(e); }
+    }
+
+    if root.picker-open: TouchArea {
+        clicked => { root.picker-open = false; }
+    }
+    if root.picker-open: TemplatePicker {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        picked(t) => {
+            root.picker-open = false;
+            root.new-notebook(root.picker-folder, t);
+        }
+        cancel => { root.picker-open = false; }
+    }
+
+    // Wi-Fi password: near the top, so the keyboard fits below the field.
+    if Net.join-open: TouchArea { }
+    if Net.join-open: WifiJoin {
+        x: 12px;
+        y: root.fullscreen ? 12px : Theme.status-height + 12px;
+        available-width: parent.width - 24px - Theme.shadow;
+    }
+
+    // Sleep screen: drawn with a full refresh before suspend, stays on the
+    // glass while the device sleeps (e-paper needs no power to hold it).
+    if root.sleeping: Rectangle {
+        background: Theme.paper;
+        TouchArea { }
+        VerticalLayout {
+            alignment: center;
+            spacing: 28px;
+            HorizontalLayout { alignment: center; Logo { size: 160px; } }
+            Text { text: "nib"; font-size: 96px; font-weight: 800; horizontal-alignment: center; }
+            Text {
+                text: "Sleeping. Press power to wake.";
+                font-size: Theme.font-large;
+                horizontal-alignment: center;
             }
             Text {
-                text: "Eraser end erases";
-                font-size: 24px;
-                color: Palette.muted;
-                vertical-alignment: center;
+                text: "Battery " + root.battery-percent + "%";
+                font-size: Theme.font-body;
+                color: Theme.muted;
+                horizontal-alignment: center;
             }
         }
     }

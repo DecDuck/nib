@@ -1,0 +1,11 @@
+- infinite scrolling palm rejection isn't great, maybe make it a toggle/button that you have to press to scroll?
+- make the default marker black
+- add a calligraphy pointer marker
+- replace the tagline info on the my files with the last edit time and app it opens with, rather than the number of strokes
+- cursor on the wifi input field is off. make sure that the field is shared across the app
+- remove the delete everything button in the notebook
+- make the eraser erase a circle around where it is, rather than clearing strokes
+- the wifi button in the dropdown should take you to the wifi page
+- make the quick actions in the global dropdown a grid with smaller text/no text, and generally make it less wide by stacking things
+- the sleep doesn't hold, it comes back after a couple seconds
+- 

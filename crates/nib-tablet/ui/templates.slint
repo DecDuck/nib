@@ -1,0 +1,62 @@
+// "New notebook" picker: a centred card with one tile per page template.
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Card, TextButton } from "widgets.slint";
+
+// A Rectangle holding the layout, so the TouchArea covers the whole tile
+// (a TouchArea inside a layout becomes a row of its own).
+component TemplateTile inherits Rectangle {
+    in property <string> id;
+    in property <string> name;
+    in property <string> detail;
+    callback picked(string);
+    width: 170px;
+    height: tile.preferred-height;
+    tile := VerticalLayout {
+    spacing: 6px;
+    // A small page preview.
+    Rectangle {
+        height: 212px;
+        border-radius: Theme.radius-small;
+        border-width: Theme.stroke;
+        border-color: Theme.ink;
+        background: Theme.paper;
+        clip: true;
+        if root.id == "ruled": Rectangle {
+            for i in 9: Rectangle {
+                x: 14px;
+                y: 34px + i * 19px;
+                width: parent.width - 28px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+        if root.id == "infinite": Icon { name: "move"; size: 40px; color: Theme.muted; }
+    }
+    Text { text: root.name; font-size: Theme.font-body; font-weight: 700; horizontal-alignment: center; }
+    Text { text: root.detail; font-size: Theme.font-small; color: Theme.muted; horizontal-alignment: center; }
+    }
+    TouchArea { clicked => { root.picked(root.id); } }
+}
+
+export component TemplatePicker inherits Card {
+    callback picked(string);
+    callback cancel();
+    width: layout.preferred-width;
+    height: layout.preferred-height;
+    layout := VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        Text { text: "New notebook"; font-size: Theme.font-title; font-weight: 800; }
+        HorizontalLayout {
+            spacing: 16px;
+            TemplateTile { id: "blank"; name: "Blank"; detail: "A4 portrait"; picked(t) => { root.picked(t); } }
+            TemplateTile { id: "ruled"; name: "Ruled"; detail: "A4, 8 mm lines"; picked(t) => { root.picked(t); } }
+            TemplateTile { id: "infinite"; name: "Infinite"; detail: "Scrolls every way"; picked(t) => { root.picked(t); } }
+        }
+        HorizontalLayout {
+            alignment: end;
+            TextButton { text: "Cancel"; clicked => { root.cancel(); } }
+        }
+    }
+}

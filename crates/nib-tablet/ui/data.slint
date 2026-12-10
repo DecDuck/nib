@@ -1,0 +1,87 @@
+// Shell content. Apps, pinned items and views are placeholders for now;
+// the file lists come from the library on disk (see src/library_ui.rs).
+import { Entry, FileEntry, FileType, WifiNet } from "theme.slint";
+
+export global Shell {
+    in-out property <[Entry]> apps: [
+        { id: "notebook", name: "Notebook", icon: "notebook", kind: "page" },
+        { id: "files", name: "Files", icon: "folder", kind: "page" },
+        { id: "reader", name: "Reader", icon: "book", kind: "app" },
+        { id: "calendar", name: "Calendar", icon: "calendar", kind: "app" },
+        { id: "tasks", name: "Tasks", icon: "tasks", kind: "app" },
+        { id: "terminal", name: "Terminal", icon: "terminal", kind: "app" },
+        { id: "sync", name: "Sync", icon: "cloud", kind: "app" },
+        { id: "settings", name: "Settings", icon: "settings", kind: "page" },
+    ];
+    in-out property <[Entry]> pinned: [
+        { id: "notebook", name: "Daily notes", icon: "notebook", kind: "page" },
+        { id: "reader", name: "Reading now", icon: "book", kind: "app" },
+        { id: "tasks", name: "Today's tasks", icon: "tasks", kind: "app" },
+    ];
+    in-out property <[Entry]> views: [
+        { id: "recent", name: "Recent", icon: "clock", kind: "view" },
+        { id: "starred", name: "Starred", icon: "star", kind: "view" },
+        { id: "tag-work", name: "Work", icon: "tag", kind: "view" },
+        { id: "tag-ideas", name: "Ideas", icon: "tag", kind: "view" },
+        { id: "trash", name: "Trash", icon: "trash", kind: "view" },
+    ];
+    /// Library root, shown on the home page. Filled by Rust.
+    in-out property <[FileEntry]> home-files;
+    /// The folder or view open on the files page. Filled by Rust.
+    in-out property <[FileEntry]> files;
+    /// Registered file types (src/filetypes.rs). Filled by Rust.
+    in-out property <[FileType]> file-types;
+}
+
+/// Wi-Fi state and actions, shared by the status bar, quick actions,
+/// Settings > Wi-Fi and the join dialog. Filled and handled by
+/// src/wifi_ui.rs (NetworkManager on the tablet, a fake in the simulator).
+export global Net {
+    in-out property <bool> on: true;
+    /// off | disconnected | connecting | connected | failed
+    in-out property <string> state: "disconnected";
+    /// The network connected, being joined, or that just failed.
+    in-out property <string> ssid;
+    /// Why the last join failed.
+    in-out property <string> reason;
+    in-out property <[WifiNet]> networks;
+    /// Join dialog: which network, and the password typed so far (edited by
+    /// Rust through `key`).
+    in-out property <bool> join-open;
+    in-out property <string> join-ssid;
+    in-out property <string> password;
+
+    callback set-enabled(bool);
+    callback scan();
+    /// (ssid, password): "" joins with the saved password, or an open network.
+    callback join(string, string);
+    callback disconnect();
+    callback forget(string);
+    /// A key from the on-screen keyboard: a character, or "back".
+    callback key(string);
+
+    /// Tap on a network: join it if it needs no password, else ask.
+    public function pick(n: WifiNet) {
+        if n.active && self.state != "failed" {
+            return;
+        }
+        if n.saved || !n.secure {
+            self.join(n.ssid, "");
+        } else {
+            self.ask(n.ssid);
+        }
+    }
+    /// One line for Settings and the quick tile.
+    public pure function status-text() -> string {
+        return !self.on ? "Off"
+            : self.state == "connected" ? "Connected to " + self.ssid
+            : self.state == "connecting" ? "Connecting to " + self.ssid + "…"
+            : self.state == "failed" ? "Couldn't join " + self.ssid + ": " + self.reason
+            : "Not connected";
+    }
+    public function ask(ssid: string) {
+        self.join-ssid = ssid;
+        self.password = "";
+        self.join-open = true;
+    }
+}

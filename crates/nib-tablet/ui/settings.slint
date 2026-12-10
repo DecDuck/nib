@@ -1,0 +1,157 @@
+// Full settings: categories on the left, the chosen category on the right.
+// Only light, battery and Wi-Fi state are live; the rest are placeholders.
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { BatteryGlyph, LevelBar, ListRow, SectionHeader, Toggle } from "widgets.slint";
+import { Shell } from "data.slint";
+import { WifiPane } from "wifi.slint";
+
+struct Category { name: string, icon: string, }
+
+/// A labelled row with a control on the right.
+component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    height: Theme.row-detail;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.title; font-size: Theme.font-body; }
+            if root.detail != "": Text { text: root.detail; font-size: Theme.font-small; color: Theme.muted; }
+        }
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+}
+
+component Value inherits Text {
+    font-size: Theme.font-body;
+    color: Theme.muted;
+}
+
+export component SettingsPage inherits Rectangle {
+    in-out property <int> section: 1;
+    in property <int> battery-percent;
+    in property <bool> battery-charging;
+    in property <bool> battery-plugged;
+    in property <int> light-percent;
+    in property <string> backend;
+    callback light-step(int);
+    callback light-set(int);
+
+    property <[Category]> categories: [
+        { name: "Wi-Fi", icon: "wifi" },
+        { name: "Display & light", icon: "sun" },
+        { name: "Battery", icon: "battery" },
+        { name: "Pen & ink", icon: "pen" },
+        { name: "Sleep & power", icon: "moon" },
+        { name: "Storage", icon: "storage" },
+        { name: "File types", icon: "doc" },
+        { name: "Sync & account", icon: "cloud" },
+        { name: "About", icon: "info" },
+    ];
+
+    HorizontalLayout {
+        Rectangle {
+            width: 250px;
+            background: Theme.fill;
+            VerticalLayout {
+                padding-top: Theme.pad;
+                alignment: start;
+                HorizontalLayout {
+                    padding-left: Theme.pad;
+                    height: 52px;
+                    Text { text: "Settings"; font-size: Theme.font-title; font-weight: 800; vertical-alignment: center; }
+                }
+                for c[i] in root.categories: ListRow {
+                    icon: c.icon;
+                    title: c.name;
+                    divider: false;
+                    clicked => { root.section = i; }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+
+        VerticalLayout {
+            padding: Theme.pad + 4px;
+            spacing: 0;
+            alignment: start;
+            Text {
+                text: root.categories[root.section].name;
+                font-size: Theme.font-large;
+                font-weight: 800;
+                height: 48px;
+                vertical-alignment: center;
+            }
+
+            if root.section == 0: WifiPane { }
+
+            if root.section == 1: VerticalLayout {
+                Row { title: "Frontlight"; Value { text: root.light-percent == 0 ? "Off" : root.light-percent + "%"; } }
+                LevelBar {
+                    value: root.light-percent;
+                    step(d) => { root.light-step(d); }
+                    set(v) => { root.light-set(v); }
+                }
+                Rectangle { height: 8px; }
+                Row { title: "Automatic light"; detail: "Not available yet"; Toggle { } }
+                Row { title: "Full refresh"; detail: "Clear ghosting every N page turns"; Value { text: "Every 6"; } }
+                Row { title: "Interface scale"; detail: "Text and controls size"; Value { text: "100%"; } }
+                Row { title: "Orientation"; Value { text: "Portrait"; } }
+            }
+
+            if root.section == 2: VerticalLayout {
+                HorizontalLayout {
+                    spacing: 16px;
+                    height: 76px;
+                    VerticalLayout { alignment: center; BatteryGlyph { percent: root.battery-percent; charging: root.battery-charging; } }
+                    Text { text: root.battery-percent + "%"; font-size: 44px; font-weight: 800; vertical-alignment: center; }
+                    Text {
+                        text: root.battery-charging ? "Charging" : root.battery-plugged ? "Plugged in" : "On battery";
+                        font-size: Theme.font-body;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+                Row { title: "Show percentage"; Toggle { on: true; } }
+                Row { title: "Battery saver"; detail: "Lower light and sync less below 20%"; Toggle { } }
+                Row { title: "Health"; Value { text: "Good"; } }
+            }
+
+            // Which app opens each file type (src/filetypes.rs).
+            if root.section == 6: VerticalLayout {
+                for t in Shell.file-types: Row {
+                    title: "." + t.ext + "  " + t.label;
+                    detail: "Opens in " + t.app-name + (t.mode == "read" ? " to read" : "");
+                    Icon { name: t.icon; size: 24px; }
+                }
+            }
+
+            if root.section == 8: VerticalLayout {
+                Row { title: "Device"; Value { text: "reMarkable Paper Pro"; } }
+                Row { title: "Display"; Value { text: "1620 x 2160 colour e-ink"; } }
+                Row { title: "Shell"; Value { text: "nib 0.1"; } }
+                Row { title: "Display backend"; Value { text: root.backend; } }
+                Row { title: "Licences"; Icon { name: "chevron-right"; size: 20px; } }
+            }
+
+            if (root.section >= 3 && root.section <= 5) || root.section == 7: VerticalLayout {
+                spacing: 12px;
+                padding-top: 48px;
+                HorizontalLayout { alignment: center; Icon { name: root.categories[root.section].icon; size: 64px; color: Theme.muted; } }
+                Text {
+                    text: root.categories[root.section].name + " settings go here.";
+                    font-size: Theme.font-body;
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}

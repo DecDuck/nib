@@ -7,8 +7,9 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{PhysicalSize, PlatformError};
 
-/// Logical-to-physical scale. The Paper Pro is ~229 dpi, so UI is laid out at
-/// half the panel resolution (810x1080 logical). Tune on hardware.
+/// Logical-to-physical scale: the 1620x2160 panel is laid out as 810x1080
+/// logical pixels. (1.5 was used while the layout was loose and looked small
+/// once it was tightened.)
 pub const SCALE_FACTOR: f32 = 2.0;
 
 pub struct NibPlatform {

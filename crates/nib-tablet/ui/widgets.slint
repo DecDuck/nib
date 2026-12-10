@@ -1,0 +1,346 @@
+// Shared controls. E-ink rules (see AGENTS.md): no animation, no hover, no
+// press feedback, and no highlight for state that is visible elsewhere.
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> active;
+    callback clicked();
+    width: Theme.control;
+    height: Theme.control;
+    border-radius: Theme.radius;
+    property <bool> dark: root.active;
+    background: self.dark ? Theme.ink : transparent;
+    Icon { name: root.icon; size: 24px; color: root.dark ? Theme.paper : Theme.ink; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    callback clicked();
+    height: 40px;
+    min-width: 100px;
+    border-radius: Theme.radius;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: Theme.paper;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { name: root.icon; size: 20px; }
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.font-body;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+/// A one-line text field for the on-screen keyboard: the text (or one dot
+/// per character when `masked`) and a cursor right after it. Text is edited
+/// by its owner (`Keyboard` → Rust), so this only shows it. Every text input
+/// in the app uses it, so they all look and behave the same.
+///
+/// Laid out by hand, not with layouts: the cursor sits exactly at the end of
+/// the content, and when the content outgrows the field it scrolls left so
+/// the cursor stays in view.
+export component TextField inherits Rectangle {
+    in property <string> text;
+    in property <bool> masked;
+    in property <string> placeholder;
+    property <length> inset: 12px;
+    property <length> dot: 10px;
+    property <length> dot-gap: 6px;
+    property <int> count: root.text.character-count;
+    property <length> content-w: root.masked
+        ? (root.count == 0 ? 0 : root.count * root.dot + (root.count - 1) * root.dot-gap)
+        : label.preferred-width;
+    // Cursor 3 px after the content; keep it inside the field.
+    property <length> room: root.width - 2 * root.inset - Theme.stroke - 3px;
+    property <length> shift: min(0, root.room - root.content-w);
+    height: Theme.control;
+    border-radius: Theme.radius-small;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: Theme.paper;
+    clip: true;
+
+    if root.text == "" && root.placeholder != "": Text {
+        x: root.inset + 8px;
+        text: root.placeholder;
+        font-size: Theme.font-body;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    label := Text {
+        x: root.inset + root.shift;
+        visible: !root.masked;
+        text: root.text;
+        font-size: Theme.font-large;
+        vertical-alignment: center;
+    }
+    if root.masked: Rectangle {
+        x: root.inset + root.shift;
+        width: root.content-w;
+        for i in root.count: Rectangle {
+            x: i * (root.dot + root.dot-gap);
+            y: (parent.height - self.height) / 2;
+            width: root.dot;
+            height: root.dot;
+            border-radius: root.dot / 2;
+            background: Theme.ink;
+        }
+    }
+    // Where the next character goes.
+    Rectangle {
+        x: root.inset + root.shift + root.content-w + (root.count == 0 ? 0 : 3px);
+        y: (parent.height - self.height) / 2;
+        width: Theme.stroke;
+        height: 26px;
+        background: Theme.ink;
+    }
+}
+
+/// Floating surface: ink outline plus a hard offset shadow.
+export component Card inherits Rectangle {
+    in property <length> radius: Theme.radius;
+    Rectangle {
+        x: Theme.shadow;
+        y: Theme.shadow;
+        border-radius: root.radius;
+        background: Theme.ink;
+    }
+    Rectangle {
+        border-radius: root.radius;
+        border-width: Theme.stroke;
+        border-color: Theme.ink;
+        background: Theme.paper;
+        @children
+    }
+}
+
+export component SectionHeader inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> action;
+    callback action-clicked();
+    height: 32px;
+    Text {
+        text: root.text;
+        font-size: Theme.font-small;
+        font-weight: 700;
+        letter-spacing: 1.5px;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    Rectangle { horizontal-stretch: 1; }
+    if root.action != "": Text {
+        text: root.action;
+        font-size: Theme.font-small;
+        font-weight: 700;
+        vertical-alignment: center;
+        TouchArea { clicked => { root.action-clicked(); } }
+    }
+}
+
+/// One line in a list: icon, title (+ optional detail), trailing text.
+export component ListRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> trailing;
+    in property <bool> chevron;
+    in property <bool> divider: true;
+    in property <length> inset: 0px;
+    callback clicked();
+    height: root.detail == "" ? Theme.row : Theme.row-detail;
+    property <color> fg: Theme.ink;
+    HorizontalLayout {
+        padding-left: root.inset + 12px;
+        padding-right: root.inset + 10px;
+        spacing: 12px;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { name: root.icon; size: 22px; color: root.fg; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                font-size: Theme.font-body;
+                font-weight: 400;
+                color: root.fg;
+                overflow: elide;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                font-size: Theme.font-small;
+                color: Theme.muted;
+                overflow: elide;
+            }
+        }
+        if root.trailing != "": Text {
+            text: root.trailing;
+            font-size: Theme.font-small;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+        if root.chevron: VerticalLayout {
+            alignment: center;
+            Icon { name: "chevron-right"; size: 18px; color: root.fg; }
+        }
+    }
+    if root.divider: Rectangle {
+        y: parent.height - 1px;
+        x: root.inset + 12px;
+        width: parent.width - 2 * root.inset - 12px;
+        height: 1px;
+        background: Theme.line;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+export component BatteryGlyph inherits Rectangle {
+    in property <int> percent;
+    in property <bool> charging;
+    width: 34px;
+    height: 18px;
+    Rectangle {
+        x: 0;
+        width: parent.width - 4px;
+        border-width: Theme.stroke;
+        border-color: Theme.ink;
+        border-radius: 1px;
+        Rectangle {
+            x: 4px;
+            y: 4px;
+            height: parent.height - 8px;
+            width: (parent.width - 8px) * clamp(root.percent, 0, 100) / 100;
+            background: root.percent <= 10 && !root.charging ? Theme.danger : Theme.ink;
+        }
+    }
+    Rectangle {
+        x: parent.width - 3px;
+        y: 6px;
+        width: 3px;
+        height: parent.height - 12px;
+        background: Theme.ink;
+    }
+}
+
+/// A 0..100 level: tap anywhere on the track to set it, or step with − / +.
+export component LevelBar inherits HorizontalLayout {
+    in property <int> value;
+    callback step(int);
+    callback set(int);
+    spacing: 8px;
+    height: Theme.control;
+    IconButton { icon: "minus"; clicked => { root.step(-1); } }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        track := Rectangle {
+            height: 18px;
+            border-radius: Theme.radius-small;
+            border-width: Theme.stroke;
+            border-color: Theme.ink;
+            Rectangle {
+                x: 4px;
+                y: 4px;
+                height: parent.height - 8px;
+                width: max(parent.height - 8px, (parent.width - 8px) * clamp(root.value, 0, 100) / 100);
+                border-radius: 1px;
+                background: Theme.ink;
+            }
+            TouchArea {
+                height: Theme.control;
+                clicked => { root.set(round(clamp(self.mouse-x / self.width, 0, 1) * 100)); }
+            }
+        }
+    }
+    IconButton { icon: "plus"; clicked => { root.step(1); } }
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> on;
+    callback toggled(bool);
+    width: 52px;
+    height: 28px;
+    border-radius: Theme.radius;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: root.on ? Theme.ink : Theme.paper;
+    Rectangle {
+        x: root.on ? parent.width - self.width - 4px : 4px;
+        width: 20px;
+        height: 20px;
+        border-radius: Theme.radius-small;
+        background: root.on ? Theme.paper : Theme.ink;
+    }
+    TouchArea {
+        clicked => {
+            root.on = !root.on;
+            root.toggled(root.on);
+        }
+    }
+}
+
+/// A key of the number pad.
+export component PadKey inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    /// Filled: the key that finishes.
+    in property <bool> primary;
+    callback pressed();
+    height: 50px;
+    border-radius: Theme.radius-small;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: root.primary ? Theme.ink : Theme.paper;
+    if root.icon != "": Icon { name: root.icon; size: 24px; }
+    if root.icon == "": Text {
+        text: root.label;
+        color: root.primary ? Theme.paper : Theme.ink;
+        font-size: Theme.font-large;
+        font-weight: 700;
+    }
+    TouchArea { clicked => { root.pressed(); } }
+}
+
+/// Digits 1-9, backspace, 0 and Done, for typing a number. The owner keeps
+/// the number: `digit` is a key 0-9.
+export component NumberPad inherits GridLayout {
+    callback digit(int);
+    callback back();
+    callback done();
+    spacing: 6px;
+    Row {
+        PadKey { label: "1"; pressed => { root.digit(1); } }
+        PadKey { label: "2"; pressed => { root.digit(2); } }
+        PadKey { label: "3"; pressed => { root.digit(3); } }
+    }
+    Row {
+        PadKey { label: "4"; pressed => { root.digit(4); } }
+        PadKey { label: "5"; pressed => { root.digit(5); } }
+        PadKey { label: "6"; pressed => { root.digit(6); } }
+    }
+    Row {
+        PadKey { label: "7"; pressed => { root.digit(7); } }
+        PadKey { label: "8"; pressed => { root.digit(8); } }
+        PadKey { label: "9"; pressed => { root.digit(9); } }
+    }
+    Row {
+        PadKey { icon: "backspace"; pressed => { root.back(); } }
+        PadKey { label: "0"; pressed => { root.digit(0); } }
+        PadKey { label: "Done"; primary: true; pressed => { root.done(); } }
+    }
+}

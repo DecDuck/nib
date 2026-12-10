@@ -4,14 +4,27 @@
 //! - default `simulator`: same pipeline, shown in a desktop window.
 
 mod app;
+mod book;
+mod clock;
 mod display;
 mod drawing;
 mod event_loop;
+mod filetypes;
 mod geom;
 mod ink;
+mod library_ui;
+mod notes;
 mod pixel;
 mod platform;
+mod reader;
 mod refresh;
+mod services;
+mod select;
+mod sleep;
+mod store;
+mod thumb;
+mod touch;
+mod wifi_ui;
 
 #[cfg(feature = "device")]
 mod device;
@@ -37,9 +50,11 @@ type Opened = Result<(Box<dyn Display>, &'static str), Box<dyn Error>>;
 fn main() -> Result<(), Box<dyn Error>> {
     let (mut display, backend) = open_display()?;
     let window = platform::NibPlatform::install(display.size())?;
-    let host = app::build(backend)?;
+    let library = store::Library::open(store::default_root())?;
+    let host = app::build(backend, open_services(), library)?;
     host.ui.show()?;
-    event_loop::run(display.as_mut(), &window, &host);
+    let mut session = event_loop::Session::new(display.size());
+    event_loop::run(display.as_mut(), &window, &host, &mut session);
     host.ui.hide()?;
     Ok(())
 }
@@ -47,6 +62,16 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(feature = "device")]
 fn open_display() -> Opened {
     Ok((Box::new(device::QuillDisplay::open()?), "quill"))
+}
+
+#[cfg(feature = "device")]
+fn open_services() -> services::Services {
+    services::Services::device()
+}
+
+#[cfg(not(feature = "device"))]
+fn open_services() -> services::Services {
+    services::Services::fake()
 }
 
 #[cfg(all(feature = "simulator", not(feature = "device")))]

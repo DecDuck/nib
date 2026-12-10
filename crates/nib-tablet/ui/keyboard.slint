@@ -1,0 +1,102 @@
+// On-screen keyboard for short text such as passwords. Keys never show a
+// pressed state (AGENTS.md rule 1); shift shows itself by the letters turning
+// upper case, so the shift key isn't marked (rule 2).
+//
+// Emits `key(text)`: a character, or "back" for backspace. Editing the text
+// is the owner's job (Rust, so backspace works on whole characters).
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+
+global Keys {
+    out property <[string]> digits: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
+    out property <[string]> row1: ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"];
+    out property <[string]> row2: ["a", "s", "d", "f", "g", "h", "j", "k", "l"];
+    out property <[string]> row3: ["z", "x", "c", "v", "b", "n", "m"];
+    out property <[string]> sym1: ["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"];
+    out property <[string]> sym2: ["-", "_", "=", "+", "[", "]", "{", "}", ";", ":"];
+    out property <[string]> sym3: ["'", "\"", "\\", "|", ",", "<", ">"];
+    out property <[string]> sym4: [".", "/", "?", "~", "`"];
+}
+
+component Key inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    /// Width in keys.
+    in property <float> span: 1;
+    in property <length> unit;
+    callback pressed();
+    width: root.unit * root.span + (root.span - 1) * 6px;
+    height: 54px;
+    border-radius: Theme.radius-small;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: Theme.paper;
+    if root.icon != "": Icon { name: root.icon; size: 24px; }
+    if root.icon == "": Text {
+        text: root.label;
+        font-size: Theme.font-large;
+        font-weight: 700;
+    }
+    TouchArea { clicked => { root.pressed(); } }
+}
+
+export component Keyboard inherits VerticalLayout {
+    callback key(string);
+    in-out property <bool> shift;
+    in-out property <bool> symbols;
+    property <length> unit: (self.width - 9 * 6px) / 10;
+    spacing: 6px;
+
+    function type(k: string) {
+        root.key(root.shift ? k.to-uppercase() : k);
+        root.shift = false;
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        for k in Keys.digits: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
+    }
+    if !root.symbols: HorizontalLayout {
+        spacing: 6px;
+        for k in Keys.row1: Key { label: root.shift ? k.to-uppercase() : k; unit: root.unit; pressed => { root.type(k); } }
+    }
+    if !root.symbols: HorizontalLayout {
+        spacing: 6px;
+        alignment: center;
+        for k in Keys.row2: Key { label: root.shift ? k.to-uppercase() : k; unit: root.unit; pressed => { root.type(k); } }
+    }
+    if !root.symbols: HorizontalLayout {
+        spacing: 6px;
+        Key { icon: root.shift ? "shift-on" : "shift"; span: 1.5; unit: root.unit; pressed => { root.shift = !root.shift; } }
+        for k in Keys.row3: Key { label: root.shift ? k.to-uppercase() : k; unit: root.unit; pressed => { root.type(k); } }
+        Key { icon: "backspace"; span: 1.5; unit: root.unit; pressed => { root.key("back"); } }
+    }
+    if !root.symbols: HorizontalLayout {
+        spacing: 6px;
+        Key { label: "#+="; span: 2; unit: root.unit; pressed => { root.symbols = true; } }
+        Key { label: "space"; span: 6; unit: root.unit; pressed => { root.key(" "); } }
+        Key { label: "."; unit: root.unit; pressed => { root.key("."); } }
+        Key { label: "@"; unit: root.unit; pressed => { root.key("@"); } }
+    }
+
+    if root.symbols: HorizontalLayout {
+        spacing: 6px;
+        for k in Keys.sym1: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
+    }
+    if root.symbols: HorizontalLayout {
+        spacing: 6px;
+        for k in Keys.sym2: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
+    }
+    if root.symbols: HorizontalLayout {
+        spacing: 6px;
+        Rectangle { width: root.unit * 1.5 + 3px; }
+        for k in Keys.sym3: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
+        Key { icon: "backspace"; span: 1.5; unit: root.unit; pressed => { root.key("back"); } }
+    }
+    if root.symbols: HorizontalLayout {
+        spacing: 6px;
+        Key { label: "abc"; span: 2; unit: root.unit; pressed => { root.symbols = false; } }
+        Key { label: "space"; span: 3; unit: root.unit; pressed => { root.key(" "); } }
+        for k in Keys.sym4: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
+    }
+}
