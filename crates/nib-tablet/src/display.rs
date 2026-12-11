@@ -38,6 +38,15 @@ pub trait Display {
     /// Push one rendered rectangle to the glass.
     fn present(&mut self, rect: DirtyRect, refresh: Refresh);
 
+    /// Push several rectangles of one frame. The device sends them as one
+    /// update (a mode per rectangle), so the panel doesn't run one after the
+    /// other.
+    fn present_all(&mut self, parts: &[(DirtyRect, Refresh)]) {
+        for &(rect, refresh) in parts {
+            self.present(rect, refresh);
+        }
+    }
+
     /// Collect pending input without blocking.
     fn poll_input(&mut self, out: &mut Vec<InputEvent>);
 

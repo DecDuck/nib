@@ -60,20 +60,24 @@ pub struct Brush {
     /// along it are `min_radius`, strokes across it `max_radius`. Pressure is
     /// ignored. `None` = a round tip.
     pub nib: Option<f32>,
+    /// A translucent tint over the page, not solid ink.
+    pub highlight: bool,
 }
 
-/// Same order as `Tools.brushes` in ui/notebook.slint.
-pub const BRUSHES: [Brush; 5] = [
+/// Same order as `Tools.brushes` in ui/apps/notebook/notebook.slint.
+pub const BRUSHES: [Brush; 6] = [
     // Ballpoint: pressure-sensitive.
-    Brush { min_radius: 1.5, max_radius: 4.5, nib: None },
+    Brush { min_radius: 1.5, max_radius: 4.5, nib: None, highlight: false },
     // Fineliner: constant width.
-    Brush { min_radius: 2.2, max_radius: 2.2, nib: None },
+    Brush { min_radius: 2.2, max_radius: 2.2, nib: None, highlight: false },
     // Marker: broad, constant.
-    Brush { min_radius: 7.0, max_radius: 7.0, nib: None },
+    Brush { min_radius: 7.0, max_radius: 7.0, nib: None, highlight: false },
     // Pencil: fine and very pressure-sensitive.
-    Brush { min_radius: 0.8, max_radius: 3.5, nib: None },
+    Brush { min_radius: 0.8, max_radius: 3.5, nib: None, highlight: false },
     // Calligraphy: a chisel nib at 45°, thin going up-right, broad going down-right.
-    Brush { min_radius: 1.0, max_radius: 7.0, nib: Some(-std::f32::consts::FRAC_PI_4) },
+    Brush { min_radius: 1.0, max_radius: 7.0, nib: Some(-std::f32::consts::FRAC_PI_4), highlight: false },
+    // Highlighter: broad, constant, translucent (a line of text tall).
+    Brush { min_radius: 11.0, max_radius: 11.0, nib: None, highlight: true },
 ];
 
 /// What the select tool picks up.
@@ -500,7 +504,7 @@ impl Drawing {
             self.changed = true;
             self.tool = Some(Tool::Pen(tip));
             self.heading = Heading { at, doubled: (0.0, 0.0) };
-            let area = self.ink.begin(Pt { x: p.0, y: p.1, r: tip.radius(p.2) }, tip.color);
+            let area = self.ink.begin_stroke(Pt { x: p.0, y: p.1, r: tip.radius(p.2) }, tip.color, tip.brush.highlight);
             self.wet(area, panel, stride, out);
         }
     }
@@ -667,10 +671,17 @@ impl Drawing {
     }
 
     /// Draw new ink or overlay in `area` straight into the panel, pushed fast.
+    /// A highlighter is translucent, so painting one again over itself would
+    /// darken it: where there is one, the area is redrawn from the UI
+    /// underneath instead (whatever the tool).
     fn wet(&self, area: DirtyRect, panel: &mut [Bgrx], stride: usize, out: &mut Vec<Update>) {
         for piece in self.inkable(area) {
-            self.ink.paint(panel, stride, piece);
-            self.paint_overlay(panel, stride, piece);
+            if self.ink.highlights_in(piece) {
+                self.compose(panel, stride, piece);
+            } else {
+                self.ink.paint(panel, stride, piece);
+                self.paint_overlay(panel, stride, piece);
+            }
             out.push((piece, Refresh::Fast));
         }
     }
@@ -679,7 +690,8 @@ impl Drawing {
         let area = area.intersect(self.canvas);
         if !area.is_empty() {
             self.compose(panel, stride, area);
-            out.push((area, refresh::classify(panel, stride, area)));
+            // Colour waveforms only where there is colour.
+            out.extend(refresh::split(panel, stride, area));
         }
     }
 }
@@ -715,6 +727,29 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].1, Refresh::Color);
         assert_eq!(px[50 * S + 40], red);
+    }
+
+    #[test]
+    fn writing_over_a_highlight_does_not_darken_it() {
+        let (mut d, mut px) = setup();
+        let mut out = Vec::new();
+        let yellow = Bgrx::new(255, 220, 0);
+        let marker = Tip { brush: BRUSHES[5], ..Tip::pen(yellow) };
+        // A highlighter stroke that doubles back, dried.
+        d.pen_down((20.0, 50.0, 0.5), marker, false, &mut px, S, &mut out);
+        for x in [70.0, 25.0, 65.0] {
+            d.pen_move((x, 50.0, 0.5), &mut px, S, &mut out);
+        }
+        let t = Instant::now();
+        d.pen_up(t, &mut px, S, &mut out);
+        d.tick(t + DRY_DELAY, &mut px, S, &mut out);
+        let tint = px[50 * S + 45];
+        assert!(tint != Bgrx::WHITE && tint.r == 255, "dry highlight is a tint: {tint:?}");
+        // A pen line through it: the highlight beside the line keeps its tint.
+        d.pen_down((45.0, 30.0, 0.5), Tip::pen(Bgrx::new(0, 0, 0)), false, &mut px, S, &mut out);
+        d.pen_move((46.0, 70.0, 0.5), &mut px, S, &mut out);
+        assert_eq!(px[52 * S + 52], tint, "not multiplied again by the wet pen");
+        assert_eq!(px[50 * S + 45], Bgrx::new(0, 0, 0), "the pen line is on top");
     }
 
     #[test]
@@ -769,7 +804,7 @@ mod tests {
     fn scaled_ink_round_trips_and_the_pen_can_be_off() {
         let (mut d, mut px) = setup();
         let mut out = Vec::new();
-        let page = [StrokeData { color: Bgrx::new(0, 0, 0), pts: vec![Pt { x: 10.0, y: 20.0, r: 1.0 }], layer: 0 }];
+        let page = [StrokeData { color: Bgrx::new(0, 0, 0), pts: vec![Pt { x: 10.0, y: 20.0, r: 1.0 }], layer: 0, highlight: false }];
         d.load_scaled(&page, &[Layer::default()], 0, (10.0, 10.0), 2.0, Some(80.0));
         let back = d.export_scaled((10.0, 10.0), 2.0);
         assert_eq!(back[0].pts[0], Pt { x: 10.0, y: 20.0, r: 1.0 }, "page units in, page units out");

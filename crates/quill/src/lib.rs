@@ -109,6 +109,26 @@ impl Quill {
         marker as u64
     }
 
+    /// Whether [`swap_regions`](Self::swap_regions) works on this firmware.
+    pub fn region_swap_available(&self) -> bool {
+        // SAFETY: no preconditions beyond a successful init.
+        unsafe { quill_sys::quill_region_swap_available() != 0 }
+    }
+
+    /// Push several rectangles as one update, each with its waveform's
+    /// screen mode (content type and full refresh are not per rectangle:
+    /// use [`swap`](Self::swap) for a full refresh). Returns quill's update
+    /// marker, 0 if nothing was swapped.
+    pub fn swap_regions(&mut self, parts: &[(Rect, Waveform)]) -> u64 {
+        let rects: Vec<quill_sys::quill_rect_mode> = parts
+            .iter()
+            .map(|&(r, waveform)| quill_sys::quill_rect_mode { x: r.x, y: r.y, w: r.w, h: r.h, mode: waveform.raw().0 })
+            .collect();
+        let count = rects.len().min(i32::MAX as usize) as i32;
+        // SAFETY: `rects` holds `count` valid entries; quill clips each.
+        unsafe { quill_sys::quill_swap_regions(rects.as_ptr(), count, 0) as u64 }
+    }
+
     /// Pump quill's internal Qt event loop. Call once per frame.
     pub fn process_events(&mut self) {
         // SAFETY: no preconditions beyond a successful init.

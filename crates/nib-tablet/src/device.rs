@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use quill::{Quill, Rect, Waveform};
+use quill::{ContentType, Quill, Rect, Waveform};
 
 use crate::device_input::{self, Pen, Touch};
 use crate::display::{Display, InputEvent};
@@ -16,6 +16,13 @@ pub struct QuillDisplay {
     /// The first frame replaces whatever xochitl left on the glass, so it gets
     /// a full colour refresh instead of a partial one.
     first_frame: bool,
+    /// `NIB_LOG_SWAPS=1`: log every swap (waveform, area, call time).
+    log_swaps: bool,
+    /// Screen mode for drag and scroll frames: 2 (Animation), or
+    /// `NIB_SCROLL_MODE` (0 is the pen's mode, as nib used before).
+    scroll_mode: i32,
+    /// Several rectangles can go out as one update (quill-patches/0002).
+    regions: bool,
     pen: Option<Pen>,
     touch: Option<Touch>,
     power: Option<EvDev>,
@@ -31,10 +38,14 @@ impl QuillDisplay {
     pub fn open() -> Result<Self, quill::Error> {
         let quill = Quill::take()?;
         let panel = (quill.width(), quill.height());
-        eprintln!("nib-tablet: quill panel {}x{} stride={}B", panel.0, panel.1, quill.stride_bytes());
+        let regions = quill.region_swap_available() && std::env::var_os("NIB_NO_REGION_SWAP").is_none();
+        eprintln!("nib-tablet: quill panel {}x{} stride={}B region swap={regions}", panel.0, panel.1, quill.stride_bytes());
         Ok(Self {
             quill,
             first_frame: true,
+            log_swaps: std::env::var_os("NIB_LOG_SWAPS").is_some_and(|v| v != "0"),
+            scroll_mode: std::env::var("NIB_SCROLL_MODE").ok().and_then(|v| v.parse().ok()).filter(|m| (0..=5).contains(m)).unwrap_or(2),
+            regions,
             pen: optional("pen", Pen::open(panel)),
             touch: optional("touch", Touch::open(panel)),
             power: optional("power key", EvDev::open_by_name("powerkey")),
@@ -46,6 +57,29 @@ impl QuillDisplay {
         let fds = [self.pen.as_ref().map(Pen::fd), self.touch.as_ref().map(Touch::fd), self.power.as_ref().map(EvDev::fd)];
         fds.into_iter().flatten().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect()
     }
+
+    fn waveform(&mut self, refresh: Refresh) -> Waveform {
+        match (std::mem::take(&mut self.first_frame), refresh) {
+            (true, _) => Waveform::ColorFull,
+            (false, Refresh::Fast) => Waveform::MonoFast,
+            (false, Refresh::Scroll) => Waveform::Raw { mode: self.scroll_mode, full_refresh: false, content: ContentType::Mono },
+            (false, Refresh::Color) => Waveform::Color,
+            (false, Refresh::Mono) => Waveform::MonoQuality,
+            (false, Refresh::Full) => Waveform::ColorFull,
+        }
+    }
+
+    fn log(&self, what: std::fmt::Arguments, area: DirtyRect, start: std::time::Instant) {
+        if self.log_swaps {
+            let ms = start.elapsed().as_secs_f32() * 1000.0;
+            eprintln!("nib-tablet: swap {what} {}x{}+{}+{} ({:.0}% of the panel) in {ms:.1} ms", area.w, area.h, area.x, area.y,
+                100.0 * (area.w * area.h) as f32 / (self.quill.width() * self.quill.height()) as f32);
+        }
+    }
+}
+
+fn quill_rect(r: DirtyRect) -> Rect {
+    Rect::new(r.x as i32, r.y as i32, r.w as i32, r.h as i32)
 }
 
 impl Display for QuillDisplay {
@@ -60,15 +94,29 @@ impl Display for QuillDisplay {
     }
 
     fn present(&mut self, rect: DirtyRect, refresh: Refresh) {
-        let waveform = match (std::mem::take(&mut self.first_frame), refresh) {
-            (true, _) => Waveform::ColorFull,
-            (false, Refresh::Fast) => Waveform::MonoFast,
-            (false, Refresh::Color) => Waveform::Color,
-            (false, Refresh::Mono) => Waveform::MonoQuality,
-            (false, Refresh::Full) => Waveform::ColorFull,
-        };
-        let rect = Rect::new(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32);
-        self.quill.swap(rect, waveform);
+        let waveform = self.waveform(refresh);
+        let start = std::time::Instant::now();
+        self.quill.swap(quill_rect(rect), waveform);
+        self.log(format_args!("{waveform:?}"), rect, start);
+    }
+
+    fn present_all(&mut self, parts: &[(DirtyRect, Refresh)]) {
+        let parts: Vec<_> = parts.iter().copied().filter(|p| !p.0.is_empty()).collect();
+        let together = self.regions && !self.first_frame && parts.len() > 1 && parts.iter().all(|p| p.1 != Refresh::Full);
+        if !together {
+            for (rect, refresh) in parts {
+                self.present(rect, refresh);
+            }
+            return;
+        }
+        let swaps: Vec<(Rect, Waveform)> = parts.iter().map(|&(r, f)| (quill_rect(r), self.waveform(f))).collect();
+        let start = std::time::Instant::now();
+        self.quill.swap_regions(&swaps);
+        if self.log_swaps {
+            let area = parts.iter().fold(DirtyRect::default(), |a, p| a.union(p.0));
+            let modes: Vec<String> = parts.iter().map(|p| format!("{:?} {}x{}+{}+{}", p.1, p.0.w, p.0.h, p.0.x, p.0.y)).collect();
+            self.log(format_args!("region [{}]", modes.join(", ")), area, start);
+        }
     }
 
     fn poll_input(&mut self, out: &mut Vec<InputEvent>) {

@@ -4,25 +4,23 @@
 //! - default `simulator`: same pipeline, shown in a desktop window.
 
 mod app;
-mod book;
+mod apps;
 mod clock;
 mod display;
 mod drawing;
 mod event_loop;
-mod filetypes;
 mod geom;
 mod ink;
 mod library_ui;
-mod notes;
+mod manage;
 mod pixel;
 mod platform;
-mod reader;
+mod previews;
 mod refresh;
 mod services;
 mod select;
 mod sleep;
 mod store;
-mod thumb;
 mod touch;
 mod wifi_ui;
 

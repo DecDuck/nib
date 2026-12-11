@@ -10,7 +10,7 @@ description = "nib tablet UI: Slint on the reMarkable Paper Pro via quill, plus 
 default = ["simulator", "reader"]
 # PDF and EPUB pages through MuPDF (AGPL-3.0). Builds MuPDF from source; on
 # Windows run cargo through scripts/win-cargo.cmd, in WSL install libclang-dev.
-reader = ["dep:mupdf"]
+reader = ["dep:mupdf", "dep:miniz_oxide"]
 # Desktop window that shows the same BGRX framebuffer the panel would get.
 simulator = ["dep:minifb"]
 # Real panel via quill. Build for aarch64-unknown-linux-gnu with QUILL_LIB_DIR set.
@@ -25,6 +25,8 @@ quill = { workspace = true, optional = true }
 libc = { version = "0.2", optional = true }
 # Only the formats nib opens; no JavaScript, OCR or system-font lookup.
 mupdf = { version = "0.8", optional = true, default-features = false, features = ["html", "epub", "img", "base14-fonts"] }
+# Inflates EPUB (zip) entries for covers (epub.rs).
+miniz_oxide = { version = "0.8", optional = true }
 
 [build-dependencies]
 slint-build = { workspace = true }

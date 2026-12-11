@@ -1,4 +1,9 @@
-//! The app-owned event loop: input → Slint / ink → render → dirty rects → panel.
+//! The event loop: input → Slint / ink → render → dirty rects → panel.
+//!
+//! Apps run inside it through `apps::App`: the one whose page shows gets the
+//! pen, decides what a finger on its page touches, and is given each turn
+//! (`frame`) to apply its UI's requests before the frame is drawn. The loop
+//! itself never names an app.
 
 use std::time::{Duration, Instant};
 
@@ -7,27 +12,22 @@ use slint::platform::software_renderer::MinimalSoftwareWindow;
 use slint::platform::{PointerEventButton, WindowEvent};
 
 use crate::app::UiHost;
+use crate::apps::{self, App, AppCx};
 use crate::display::{Display, InputEvent};
 use crate::drawing::{Drawing, Update};
 use crate::geom::DirtyRect;
 use crate::platform::SCALE_FACTOR;
-use crate::app::ReaderOp;
-use crate::reader::Reader;
 use crate::refresh::{self, Refresh};
 use crate::sleep::{PowerAction, Sleep};
-use crate::store::{Notebook, Template};
 use crate::touch::{Gesture, Surface, Touch};
 
 /// Longest idle wait. E-paper apps rarely animate, so this mostly bounds how
 /// long until we notice timers or a quit request.
 const MAX_IDLE: Duration = Duration::from_millis(50);
 
-/// What the notebook page has open.
-enum Open {
-    Notebook { path: String, template: Template },
-    /// A document (PDF, EPUB) in reader mode.
-    Document(Box<Reader>),
-}
+/// How long a frame that no input caused (a preview arriving, a clock tick)
+/// may wait for others, so a burst of them goes out as one refresh.
+const HOLD: Duration = Duration::from_millis(150);
 
 /// Loop state that outlives one [`run`] call (tests drive several runs).
 pub struct Session {
@@ -39,16 +39,18 @@ pub struct Session {
     /// until it ends, then `settle` gets one quality refresh.
     fast_mode: bool,
     settle: DirtyRect,
-    /// The notebook page itself moved: settle with a flashing refresh, which
-    /// is the only one that clears the ghosting many fast frames leave.
+    /// An app's page itself moved: settle with a flashing refresh, which is
+    /// the only one that clears the ghosting many fast frames leave.
     settle_full: bool,
     /// The next frame goes out as one flashing full refresh (every few page
     /// turns, to clear ghosting).
     flash_next: bool,
-    /// The notebook or document whose ink is loaded.
-    open: Option<Open>,
-    /// The notebook page was showing last turn (to notice leaving it).
-    on_notebook: bool,
+    /// The app whose page showed last turn (to notice leaving it).
+    shown: Option<String>,
+    /// The app that got the pen down, which gets the rest of the stroke.
+    pen_app: Option<usize>,
+    /// Updates are being held (see [`HOLD`]) until this time.
+    hold_until: Option<Instant>,
 }
 
 impl Session {
@@ -62,8 +64,9 @@ impl Session {
             settle: DirtyRect::default(),
             settle_full: false,
             flash_next: false,
-            open: None,
-            on_notebook: false,
+            shown: None,
+            pen_app: None,
+            hold_until: None,
         }
     }
 }
@@ -88,12 +91,18 @@ pub fn run(display: &mut dyn Display, window: &MinimalSoftwareWindow, host: &UiH
         cx.display.poll_input(&mut input);
         for &event in &input {
             if !cx.handle(event) {
-                cx.save(true);
+                cx.flush();
+                cx.save_all();
                 return;
             }
         }
-        if let Some(path) = host.library.take_open_request() {
-            cx.open_notebook(path);
+        for (from, to) in host.library.take_moves() {
+            for app in host.apps.borrow_mut().iter_mut() {
+                app.follow_move(&from, to.as_deref());
+            }
+        }
+        if let Some((app, launch)) = host.library.take_launch() {
+            cx.with_app(&app, |app, cx| app.open(cx, launch));
         }
         if host.take_sleep_request() {
             cx.toggle_sleep();
@@ -109,45 +118,43 @@ pub fn run(display: &mut dyn Display, window: &MinimalSoftwareWindow, host: &UiH
             cx.display.wait(cx.s.sleep.deadline().map_or(MAX_IDLE, |t| t.saturating_duration_since(Instant::now()).min(MAX_IDLE)));
             continue;
         }
-        // Layer panel actions, and the new layer list into the UI, before
-        // the holes are read: the layer flyout grows and shrinks with it.
-        let (panel, stride) = cx.display.pixels_mut();
-        for op in host.take_layer_ops() {
-            cx.s.drawing.layer_op(op, panel, stride, &mut cx.s.updates);
+        // The shown app applies its UI's requests before the holes are read
+        // (a flyout may grow or shrink with them).
+        if let Some(app) = host.shown_app() {
+            cx.with_app(&app, |app, cx| app.frame(cx));
         }
-        cx.s.drawing.set_select_tool(host.tip().select, panel, stride, &mut cx.s.updates);
-        cx.s.drawing.set_pen_enabled(!host.reading());
-        for op in host.take_reader_ops() {
-            cx.reader_op(op);
-        }
-        if let Some(Open::Document(r)) = &mut cx.s.open {
-            r.poll();
-        }
-        if cx.s.drawing.take_layers_changed() {
-            let (layers, current) = cx.s.drawing.layers();
-            host.show_layers(layers, current);
-        }
+        // Leaving an app refills the file lists: before rendering, so the
+        // page and its lists go out in one refresh, not two in a row (the
+        // second would wait for the first to finish on the glass).
+        cx.notice_page();
         // After input: a page change or closed overlay must be reflected
         // before render() composes ink into what Slint redraws.
         cx.s.drawing.set_canvas(host.canvas());
         cx.s.drawing.set_holes(host.ink_holes());
 
         let (panel, stride) = cx.display.pixels_mut();
+        let before = cx.s.updates.len();
         cx.s.drawing.tick(Instant::now(), panel, stride, &mut cx.s.updates);
+        let inked = cx.s.updates.len() != before;
         if host.take_refresh_request() || std::mem::take(&mut cx.s.flash_next) {
             cx.full_frame();
         } else {
             cx.render();
         }
         let (panel, stride) = cx.display.pixels_mut();
+        let before = cx.s.updates.len();
         cx.s.drawing.refresh_if_stale(panel, stride, &mut cx.s.updates);
-        cx.present();
-        cx.save(false);
-        cx.notice_page();
+        let inked = inked || cx.s.updates.len() != before;
+        // Only a frame that is all UI and that no input caused may wait for
+        // others: ink and its cleanup never do.
+        cx.present(input.is_empty() && !inked);
+        if let Some(app) = host.shown_app() {
+            cx.with_app(&app, |app, cx| app.save(cx, false));
+        }
 
         if !window.has_active_animations() {
             let mut wait = slint::platform::duration_until_next_timer_update().map_or(MAX_IDLE, |d| d.min(MAX_IDLE));
-            if let Some(t) = cx.s.drawing.deadline() {
+            for t in [cx.s.drawing.deadline(), cx.s.hold_until].into_iter().flatten() {
                 wait = wait.min(t.saturating_duration_since(Instant::now()));
             }
             cx.display.wait(wait);
@@ -156,141 +163,66 @@ pub fn run(display: &mut dyn Display, window: &MinimalSoftwareWindow, host: &UiH
 }
 
 impl Ctx<'_> {
-    /// Save the open notebook if its ink changed: once the pen is done with
-    /// it, or right away with `force` (switching notebooks, quitting, sleep).
-    /// For a document, ink is saved as soon as it changes and the page
-    /// position only with `force`.
-    fn save(&mut self, force: bool) {
-        let origin = self.host.canvas_origin();
-        match &mut self.s.open {
-            Some(Open::Notebook { path, template }) if self.s.drawing.take_unsaved(force) => {
-                let strokes = self.s.drawing.export(origin);
-                let (layers, current) = self.s.drawing.layers();
-                let nb = Notebook { template: *template, strokes, layers: layers.to_vec(), current_layer: current };
-                self.host.library.save(path, &nb);
-            }
-            Some(Open::Document(r)) => {
-                let ink = self.s.drawing.take_unsaved(force);
-                if ink {
-                    r.capture(&self.s.drawing, origin);
-                }
-                if ink || (force && r.dirty) {
-                    if let Err(e) = self.host.library.library().save_notes(&r.path, &r.notes) {
-                        eprintln!("nib-tablet: could not save notes on {}: {e}", r.path);
-                    }
-                    r.dirty = false;
-                }
-            }
-            _ => {}
+    /// Run `f` on app `index` with what it may touch; then apply what it
+    /// asked of the loop.
+    fn with_index<R>(&mut self, index: usize, f: impl FnOnce(&mut dyn App, &mut AppCx) -> R) -> Option<R> {
+        let mut apps = self.host.apps.borrow_mut();
+        let app = apps.get_mut(index)?;
+        let (panel, stride) = self.display.pixels_mut();
+        let mut turned = None;
+        let mut cx = AppCx { host: self.host, ink: &mut self.s.drawing, panel, stride, updates: &mut self.s.updates, turned: &mut turned };
+        let out = f(app.as_mut(), &mut cx);
+        if let Some(flash) = turned {
+            // The page changed under the finger: nothing is left to settle;
+            // the new page goes out with a refresh of its own.
+            self.s.fast_mode = false;
+            self.s.settle = DirtyRect::default();
+            self.s.flash_next |= flash;
+        }
+        Some(out)
+    }
+
+    /// [`with_index`](Self::with_index) for the app with `id`.
+    fn with_app<R>(&mut self, id: &str, f: impl FnOnce(&mut dyn App, &mut AppCx) -> R) -> Option<R> {
+        let (index, _) = apps::by_id(id)?;
+        self.with_index(index, f)
+    }
+
+    /// The shown app's index, if one shows.
+    fn shown_index(&self) -> Option<usize> {
+        self.host.shown_app().and_then(|a| apps::by_id(&a)).map(|(i, _)| i)
+    }
+
+    /// Every app saves now (sleep, quit).
+    fn save_all(&mut self) {
+        for i in 0..apps::APPS.len() {
+            self.with_index(i, |app, cx| app.save(cx, true));
         }
     }
 
-    fn open_path(&self) -> Option<&str> {
-        match &self.s.open {
-            Some(Open::Notebook { path, .. }) => Some(path),
-            Some(Open::Document(r)) => Some(&r.path),
-            None => None,
-        }
-    }
-
-    /// Swap in another notebook's ink and page style, or a document.
-    fn open_notebook(&mut self, path: String) {
-        if self.open_path() == Some(path.as_str()) {
+    /// Leaving an app's page: it saves, and the file lists are refilled so
+    /// their previews show what changed.
+    fn notice_page(&mut self) {
+        let shown = self.host.shown_app().map(|a| a.to_string());
+        if shown == self.s.shown {
             return;
         }
-        self.save(true);
-        if crate::filetypes::is_document(&path) {
-            return self.open_document(path);
-        }
-        let ui = &self.host.ui;
-        ui.set_reader(false);
-        ui.set_page_image(slint::Image::default());
-        let nb = self.host.library.load(&path);
-        let width = self.host.ui.get_canvas_width() * SCALE_FACTOR;
-        let page_height = nb.template.page_height(width);
-        self.s.drawing.load(&nb.strokes, &nb.layers, nb.current_layer, self.host.canvas_origin(), page_height);
-        self.host.ui.set_notebook_template(nb.template.as_str().into());
-        self.host.ui.set_notebook_scroll(0.0);
-        self.s.open = Some(Open::Notebook { path, template: nb.template });
-    }
-
-    /// Open a document in reader mode, at the page its notes remember.
-    fn open_document(&mut self, path: String) {
-        let reader = Reader::open(self.host.library.library(), &path, self.host.canvas_size());
-        let ui = &self.host.ui;
-        ui.set_reader(true);
-        ui.set_annotate(false);
-        ui.set_reader_error(reader.error().unwrap_or_default().into());
-        ui.set_reflowable(reader.reflowable());
-        ui.set_notebook_template("document".into());
-        ui.set_notebook_scroll(0.0);
-        self.s.open = Some(Open::Document(Box::new(reader)));
-        self.show_page();
-    }
-
-    /// Show the document's current page and load its ink.
-    fn show_page(&mut self) {
-        let Some(Open::Document(r)) = &mut self.s.open else { return };
-        let ui = &self.host.ui;
-        match r.render() {
-            Ok(image) => ui.set_page_image(slint::Image::from_rgb8(image)),
-            Err(e) => {
-                ui.set_page_image(slint::Image::default());
-                if r.error().is_none() {
-                    eprintln!("nib-tablet: page {} of {}: {e}", r.page() + 1, r.path);
-                }
-            }
-        }
-        ui.set_doc_page(r.page() as i32);
-        ui.set_doc_pages(r.pages() as i32);
-        ui.set_font_size(r.font_size().round() as i32);
-        ui.set_has_notes(r.notes.has_ink());
-        let height = self.host.canvas_size().1 as f32;
-        r.load_ink(&mut self.s.drawing, self.host.canvas_origin(), height);
-    }
-
-    /// Turn the page, jump, or change the font size. The ink of the page
-    /// being left is saved first.
-    fn reader_op(&mut self, op: ReaderOp) {
-        let origin = self.host.canvas_origin();
-        let Some(Open::Document(r)) = &mut self.s.open else { return };
-        if self.s.drawing.take_unsaved(true) {
-            r.capture(&self.s.drawing, origin);
-            if let Err(e) = self.host.library.library().save_notes(&r.path, &r.notes) {
-                eprintln!("nib-tablet: could not save notes on {}: {e}", r.path);
-            }
-        }
-        let flash = match op {
-            ReaderOp::Turn(d) if r.turn(d) => r.count_turn(),
-            ReaderOp::GoTo(p) if r.go_to(p) => r.count_turn(),
-            // The whole page changes: always flash.
-            ReaderOp::FontStep(d) if r.step_font(d) => true,
-            _ => return,
-        };
-        // A swipe that turned the page leaves nothing to settle: the new
-        // page goes out with a quality (or flashing) refresh of its own.
-        self.s.fast_mode = false;
-        self.s.settle = DirtyRect::default();
-        self.s.flash_next |= flash;
-        self.show_page();
-    }
-
-    /// Leaving the notebook page: save, and refresh the file lists so their
-    /// thumbnails show the new ink.
-    fn notice_page(&mut self) {
-        let on_notebook = self.host.ui.get_page() == crate::app::Page::Notebook;
-        if self.s.on_notebook && !on_notebook {
-            self.save(true);
+        if let Some(left) = self.s.shown.take() {
+            self.with_app(&left, |app, cx| app.save(cx, true));
             self.host.library.refresh(&self.host.ui);
         }
-        self.s.on_notebook = on_notebook;
+        self.s.shown = shown;
+    }
+
+    /// Pen input to the app that got the pen down. False if there is none.
+    fn pen(&mut self, event: InputEvent) -> bool {
+        let Some(index) = self.s.pen_app else { return false };
+        self.with_index(index, |app, cx| app.pen(cx, event)).is_some()
     }
 
     /// Route one input event. Returns false to quit.
     fn handle(&mut self, event: InputEvent) -> bool {
         let asleep = self.s.sleep.is_asleep();
-        let (panel, stride) = self.display.pixels_mut();
-        let out = &mut self.s.updates;
         match event {
             InputEvent::Quit => return false,
             InputEvent::PowerKey { pressed } => match self.s.sleep.on_power_key(pressed, Instant::now()) {
@@ -299,11 +231,22 @@ impl Ctx<'_> {
                 PowerAction::None => {}
             },
             _ if asleep => {}
-            InputEvent::PenDown { x, y, pressure, eraser } => {
-                self.s.drawing.pen_down((x, y, pressure), self.host.tip(), eraser, panel, stride, out)
+            InputEvent::PenDown { .. } => {
+                self.s.pen_app = self.shown_index();
+                self.pen(event);
             }
-            InputEvent::PenMove { x, y, pressure } => self.s.drawing.pen_move((x, y, pressure), panel, stride, out),
-            InputEvent::PenUp => self.s.drawing.pen_up(Instant::now(), panel, stride, out),
+            InputEvent::PenMove { .. } => {
+                self.pen(event);
+            }
+            InputEvent::PenUp => {
+                // A stroke ends in the app it started in, even if the page
+                // changed meanwhile; with none, the ink layer just lets go.
+                if !self.pen(event) {
+                    let (panel, stride) = self.display.pixels_mut();
+                    self.s.drawing.pen_up(Instant::now(), panel, stride, &mut self.s.updates);
+                }
+                self.s.pen_app = None;
+            }
             pointer => self.touch(pointer),
         }
         true
@@ -315,16 +258,13 @@ impl Ctx<'_> {
     fn touch(&mut self, event: InputEvent) {
         let gesture = match event {
             InputEvent::PointerDown { x, y } => {
-                // Fingers on the canvas are palms unless the move tool is
-                // on: they neither scroll the page nor reach Slint.
-                let canvas = match self.s.drawing.scrollable_at(x, y) {
-                    false => Surface::Ui,
-                    // Reading a document: taps and swipes turn pages (Slint).
-                    true if self.host.reading() => Surface::Ui,
-                    true if self.host.move_tool() => Surface::Scroll,
-                    true => Surface::Palm,
+                // The shown app says what the finger is on: its UI, its page
+                // to scroll, or nothing (a palm).
+                let surface = match self.shown_index() {
+                    Some(i) => self.with_index(i, |app, cx| app.surface(cx, x, y)).unwrap_or(Surface::Ui),
+                    None => Surface::Ui,
                 };
-                self.s.touch.down(x, y, canvas);
+                self.s.touch.down(x, y, surface);
                 None
             }
             InputEvent::PointerMove { x, y } => self.s.touch.moved(x, y),
@@ -353,16 +293,15 @@ impl Ctx<'_> {
                 send(WindowEvent::PointerExited);
             }
             Gesture::Scroll { dx, dy } => {
-                if self.s.drawing.scroll_by(dx, dy) {
+                let moved = self.shown_index().and_then(|i| self.with_index(i, |app, cx| app.scroll(cx, dx, dy)));
+                if moved == Some(true) {
                     self.s.fast_mode = true;
                     self.s.settle_full = true;
-                    self.host.ui.set_notebook_scroll(self.s.drawing.scroll().1 / SCALE_FACTOR);
                 }
             }
             Gesture::ScrollEnd => {}
             Gesture::SwipeDown => {
                 self.host.ui.set_sidebar_open(false);
-                self.host.ui.set_picker_open(false);
                 self.host.ui.set_quick_open(true);
             }
         }
@@ -375,7 +314,7 @@ impl Ctx<'_> {
     /// Sleep screen → full refresh → light off. The suspend itself follows
     /// once the hardware allows it (`Sleep::ready_to_suspend`).
     fn fall_asleep(&mut self) {
-        self.save(true);
+        self.save_all();
         self.host.refresh_status();
         self.host.ui.set_sleeping(true);
         self.full_frame();
@@ -429,34 +368,36 @@ impl Ctx<'_> {
                 let rect = DirtyRect::new(pos.x as u32, pos.y as u32, size.width, size.height);
                 drawing.compose(panel, stride, rect);
                 drawing.redrawn(rect);
-                updates.push((rect, refresh::classify(panel, stride, rect)));
+                // Colour waveforms only where there is colour.
+                updates.extend(refresh::split(panel, stride, rect));
             }
         });
     }
 
     /// Push updates: live-ink rects merged into one fast swap first (lowest
-    /// latency), then UI/dry rects one by one. While a drag or scroll is
-    /// moving things, everything goes out fast and is settled afterwards.
-    fn present(&mut self) {
+    /// latency), then the rest of the frame as one update. While a drag or
+    /// scroll is moving things, everything goes out with the scroll waveform
+    /// and is settled afterwards. With `hold`, the UI part may wait (up to
+    /// [`HOLD`]) for more frames to go out with it.
+    fn present(&mut self, hold: bool) {
         if self.s.fast_mode {
             let all = self.s.updates.iter().fold(DirtyRect::default(), |a, u| a.union(u.0));
             if !all.is_empty() {
-                self.display.present(all, Refresh::Fast);
+                self.display.present(all, Refresh::Scroll);
                 self.s.settle = self.s.settle.union(all);
             }
+            self.s.hold_until = None;
             self.s.updates.clear();
             if !self.s.touch.is_moving() && !self.window.has_active_animations() {
                 self.s.fast_mode = false;
                 let area = std::mem::take(&mut self.s.settle);
                 let full = std::mem::take(&mut self.s.settle_full);
-                if !area.is_empty() {
+                if full {
+                    self.display.present(area, Refresh::Full);
+                } else if !area.is_empty() {
                     let (panel, stride) = self.display.pixels_mut();
-                    let refresh = match refresh::classify(panel, stride, area) {
-                        _ if full => Refresh::Full,
-                        Refresh::Fast => Refresh::Mono,
-                        other => other,
-                    };
-                    self.display.present(area, refresh);
+                    let parts = refresh::split(panel, stride, area);
+                    self.display.present_all(&parts);
                 }
             }
             return;
@@ -464,10 +405,28 @@ impl Ctx<'_> {
         let fast = self.s.updates.iter().filter(|u| u.1 == Refresh::Fast).fold(DirtyRect::default(), |a, u| a.union(u.0));
         if !fast.is_empty() {
             self.display.present(fast, Refresh::Fast);
+            self.s.updates.retain(|u| u.1 != Refresh::Fast);
         }
-        for &(rect, refresh) in self.s.updates.iter().filter(|u| u.1 != Refresh::Fast) {
-            self.display.present(rect, refresh);
+        if self.s.updates.is_empty() {
+            self.s.hold_until = None;
+            return;
         }
-        self.s.updates.clear();
+        if hold {
+            let now = Instant::now();
+            if now < *self.s.hold_until.get_or_insert(now + HOLD) {
+                return;
+            }
+        }
+        self.flush();
+    }
+
+    /// Push held updates now, as one update.
+    fn flush(&mut self) {
+        self.s.hold_until = None;
+        let mut updates = std::mem::take(&mut self.s.updates);
+        updates.dedup();
+        if !updates.is_empty() {
+            self.display.present_all(&updates);
+        }
     }
 }

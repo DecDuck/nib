@@ -1,10 +1,10 @@
 // Shell content. Apps, pinned items and views are placeholders for now;
 // the file lists come from the library on disk (see src/library_ui.rs).
-import { Entry, FileEntry, FileType, WifiNet } from "theme.slint";
+import { Entry, FileEntry, FileType, MenuItem, WifiNet } from "theme.slint";
 
 export global Shell {
     in-out property <[Entry]> apps: [
-        { id: "notebook", name: "Notebook", icon: "notebook", kind: "page" },
+        { id: "notebook", name: "Notebook", icon: "notebook", kind: "app" },
         { id: "files", name: "Files", icon: "folder", kind: "page" },
         { id: "reader", name: "Reader", icon: "book", kind: "app" },
         { id: "calendar", name: "Calendar", icon: "calendar", kind: "app" },
@@ -14,7 +14,7 @@ export global Shell {
         { id: "settings", name: "Settings", icon: "settings", kind: "page" },
     ];
     in-out property <[Entry]> pinned: [
-        { id: "notebook", name: "Daily notes", icon: "notebook", kind: "page" },
+        { id: "notebook", name: "Daily notes", icon: "notebook", kind: "app" },
         { id: "reader", name: "Reading now", icon: "book", kind: "app" },
         { id: "tasks", name: "Today's tasks", icon: "tasks", kind: "app" },
     ];
@@ -29,8 +29,51 @@ export global Shell {
     in-out property <[FileEntry]> home-files;
     /// The folder or view open on the files page. Filled by Rust.
     in-out property <[FileEntry]> files;
-    /// Registered file types (src/filetypes.rs). Filled by Rust.
+    /// File types the apps open (src/apps/). Filled by Rust.
     in-out property <[FileType]> file-types;
+
+    // File management (src/library_ui.rs, src/manage.rs). Library paths.
+    /// What the + menu makes: the folder, then each app's kinds (src/apps/).
+    in-out property <[MenuItem]> new-kinds;
+    /// (kind id, folder): the app that makes `kind` takes it from here.
+    callback make(string, string);
+    /// The files page shows: folder | recent | trash | empty.
+    in-out property <string> view: "folder";
+    /// name | edited.
+    in-out property <string> sort-by: "name";
+    callback set-sort(string);
+    /// Picking files on the files page (always, in the Trash).
+    in-out property <bool> selecting;
+    in-out property <int> selected-count;
+    callback toggle-select(string);
+    callback select-all();
+    callback end-select();
+    /// What went wrong with the last action, shown on the files page; "" for nothing.
+    in-out property <string> notice;
+    callback trash-selected();
+    callback restore-selected();
+    /// From the Trash, for good.
+    callback delete-selected();
+    callback empty-trash();
+
+    /// The name dialog: "" (closed) | folder (new, in `name-folder`) | rename
+    /// (the one selected). The text is edited in Rust (`name-key`).
+    in-out property <string> name-mode;
+    in-out property <string> name-text;
+    in-out property <string> name-error;
+    callback ask-folder-name(string);
+    callback ask-rename();
+    callback name-key(string);
+    callback name-done();
+
+    /// The move picker: browse folders, then move the selection into one.
+    in-out property <bool> move-open;
+    in-out property <string> move-path;
+    in-out property <[FileEntry]> move-folders;
+    in-out property <string> move-error;
+    callback ask-move();
+    callback move-browse(string);
+    callback move-here();
 }
 
 /// Wi-Fi state and actions, shared by the status bar, quick actions,

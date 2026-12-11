@@ -1,0 +1,177 @@
+diff --git a/src/quill.h b/src/quill.h
+index 681887d..9c91e1a 100644
+--- a/src/quill.h
++++ b/src/quill.h
+@@ -44,6 +44,19 @@ unsigned long quill_swap_mono_quality(int x, int y, int w, int h);
+ unsigned long quill_swap_color(int x, int y, int w, int h);
+ unsigned long quill_swap_color_full(int x, int y, int w, int h);
+ 
++// One update for several rectangles, each with its own screen mode, as the
++// vendor UI does it: swapBuffers(QRegion, EPScreenModeMap, flags). Rectangles
++// are clipped to the panel. Returns 0 if nothing was swapped; check
++// quill_region_swap_available() first (it is 0 on firmware where the region
++// path is not known to be safe to use).
++typedef struct {
++    int x, y, w, h;
++    int mode;
++} quill_rect_mode;
++
++int quill_region_swap_available(void);
++unsigned long quill_swap_regions(const quill_rect_mode *rects, int count, int full_refresh);
++
+ void quill_process_events(void);
+ 
+ #ifdef __cplusplus
+diff --git a/src/quill_c.cpp b/src/quill_c.cpp
+index 46b3c75..be6a366 100644
+--- a/src/quill_c.cpp
++++ b/src/quill_c.cpp
+@@ -9,6 +9,7 @@
+ #include <cstdio>
+ #include <limits>
+ #include <mutex>
++#include <vector>
+ 
+ namespace {
+ std::mutex init_mutex;
+@@ -72,6 +73,30 @@ unsigned long quill_swap_ex(int x, int y, int width, int height, int mode,
+         content_type, mode, full_refresh != 0);
+ }
+ 
++int quill_region_swap_available(void) {
++    return initialized && quill_vendor::region_swap_available() ? 1 : 0;
++}
++
++unsigned long quill_swap_regions(const quill_rect_mode *rects, int count, int full_refresh) {
++    if (!initialized || !rects || count <= 0) return 0;
++    std::vector<QRect> clipped_rects;
++    std::vector<int> modes;
++    clipped_rects.reserve(count);
++    modes.reserve(count);
++    for (int i = 0; i < count; ++i) {
++        quill_detail::ClippedRect c{};
++        if (rects[i].w <= 0 || rects[i].h <= 0 ||
++            !quill_detail::clip_rect(rects[i].x, rects[i].y, rects[i].w, rects[i].h,
++                                     framebuffer.width, framebuffer.height, &c))
++            continue;
++        clipped_rects.emplace_back(c.x, c.y, c.width, c.height);
++        modes.push_back(rects[i].mode);
++    }
++    if (clipped_rects.empty()) return 0;
++    return quill_vendor::swap_regions(clipped_rects.data(), modes.data(),
++                                      int(clipped_rects.size()), full_refresh != 0);
++}
++
+ unsigned long quill_swap(int x, int y, int width, int height, int mode,
+                          int full_refresh) {
+     return quill_swap_ex(x, y, width, height, mode, full_refresh,
+diff --git a/src/vendor_probe.cpp b/src/vendor_probe.cpp
+index aaf3d8b..436d2d1 100644
+--- a/src/vendor_probe.cpp
++++ b/src/vendor_probe.cpp
+@@ -8,6 +8,9 @@
+ #include <climits>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
++#include <cstdint>
++#include <QRegion>
+ #include <mutex>
+ #include <vector>
+ 
+@@ -209,4 +212,82 @@ unsigned long swap(const QRect &rect, int content_type, int mode, bool complete)
+     return 0;
+ }
+ 
++// EPScreenModeMap, as laid out by this firmware: one QRegion per screen mode
++// and a table translating requested modes. Its constructor and
++// setModeForRegion show the layout; EPFramebuffer keeps its own map at +0x40.
++struct ScreenModeMap {
++    QRegion regions[7];
++    int translation[7];
++};
++static_assert(sizeof(QRegion) == sizeof(void *), "QRegion is one d-pointer");
++
++namespace {
++
++using SetMode = void (*)(void *, const QRegion &, int);
++using SwapRegion = unsigned long (*)(void *, const QRegion &, const void *, int);
++constexpr const char *kSwapRect = "_ZN13EPFramebuffer11swapBuffersE5QRect12EPScreenMode6QFlagsINS_10UpdateFlagEE";
++constexpr ptrdiff_t kOwnMap = 0x40;
++
++struct RegionSwap {
++    SetMode set_mode = nullptr;
++    SwapRegion swap = nullptr;
++};
++
++// The region path copies EPFramebuffer's own mode map, exactly as the vendor's
++// swapBuffers(QRect, EPScreenMode, flags) does. That relies on the map's
++// offset and size, so only use it when the vendor function still reads them
++// as on the firmware this was written against (Codex Linux 6.0.112):
++//   +0x2c  mov  x19, #6            (7 regions)
++//   +0x38  add  x21, x23, #0x40    (the map at this+0x40)
++//   +0x78  ldur q30, [x23, #120]   (its translation table at this+0x78)
++const RegionSwap &region_swap() {
++    static RegionSwap resolved = [] {
++        RegionSwap r;
++        auto rect = static_cast<const unsigned char *>(dlsym(RTLD_DEFAULT, kSwapRect));
++        r.set_mode = reinterpret_cast<SetMode>(dlsym(
++            RTLD_DEFAULT, "_ZN15EPScreenModeMap16setModeForRegionERK7QRegion12EPScreenMode"));
++        r.swap = reinterpret_cast<SwapRegion>(dlsym(
++            RTLD_DEFAULT, "_ZN13EPFramebuffer11swapBuffersERK7QRegionRK15EPScreenModeMap6QFlagsINS_10UpdateFlagEE"));
++        auto word = [&](ptrdiff_t at) {
++            uint32_t w = 0;
++            std::memcpy(&w, rect + at, sizeof w);
++            return w;
++        };
++        bool known = rect && word(0x2c) == 0xd28000d3u && word(0x38) == 0x910102f5u &&
++                     word(0x78) == 0x3cc782feu;
++        if (!known || !r.set_mode || !r.swap) {
++            std::fputs("quill: region swap unavailable; one swap per rectangle\n", stderr);
++            return RegionSwap{};
++        }
++        std::fputs("quill: using swapBuffers(QRegion, EPScreenModeMap, flags)\n", stderr);
++        return r;
++    }();
++    return resolved;
++}
++
++} // namespace
++
++bool region_swap_available() {
++    return vendor_instance && region_swap().swap;
++}
++
++unsigned long swap_regions(const QRect *rects, const int *modes, int count, bool complete) {
++    const RegionSwap &r = region_swap();
++    if (!vendor_instance || !r.swap || count <= 0) return 0;
++    const auto *own = reinterpret_cast<const ScreenModeMap *>(
++        static_cast<const char *>(vendor_instance) + kOwnMap);
++    ScreenModeMap map;
++    for (int i = 0; i < 7; ++i) map.regions[i] = own->regions[i];
++    std::memcpy(map.translation, own->translation, sizeof map.translation);
++    QRegion all;
++    for (int i = 0; i < count; ++i) {
++        if (modes[i] < 0 || modes[i] > 6) continue;
++        QRegion part(rects[i]);
++        r.set_mode(&map, part, modes[i]);
++        all += part;
++    }
++    if (all.isEmpty()) return 0;
++    return r.swap(vendor_instance, all, &map, complete ? 1 : 0);
++}
++
+ } // namespace quill_vendor
+diff --git a/src/vendor_probe.h b/src/vendor_probe.h
+index c4cad43..a3d7386 100644
+--- a/src/vendor_probe.h
++++ b/src/vendor_probe.h
+@@ -16,5 +16,8 @@ struct FramebufferView {
+ // Returns zero on success. The vendor owns the returned storage.
+ int initialize(FramebufferView *view);
+ unsigned long swap(const QRect &rect, int content_type, int mode, bool complete);
++// Region swap with a mode per rectangle; see quill_swap_regions.
++bool region_swap_available();
++unsigned long swap_regions(const QRect *rects, const int *modes, int count, bool complete);
+ 
+ } // namespace quill_vendor

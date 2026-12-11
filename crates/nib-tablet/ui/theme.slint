@@ -45,21 +45,35 @@ export struct Entry {
     kind: string,
 }
 
+/// A row of a dropdown menu (the + and sort menus).
+export struct MenuItem {
+    id: string,
+    label: string,
+    icon: string,
+    /// The current choice, where nothing else on screen shows it (sort order).
+    checked: bool,
+}
+
 export struct FileEntry {
     name: string,
     /// Library path, `/`-separated (e.g. "Work/Notebook 1.ink").
     path: string,
-    /// folder | notebook | document
+    /// folder | file
     kind: string,
     detail: string,
     starred: bool,
-    /// Notebook preview (strokes on transparent), empty for other kinds.
+    /// Picked on the files page while selecting.
+    selected: bool,
+    /// How the card shows its preview: sheet (strokes on transparent, drawn
+    /// over ruled paper) | page (a picture of the page) | "" (folders).
+    card: string,
+    /// The preview, from the file's app (empty: the type's icon shows).
     thumb: image,
     icon: string,
     /// File-type label on document cards ("PDF"), "" for none.
     badge: string,
-    /// The app that opens it (`Entry.id`) and how: edit | read. See
-    /// src/filetypes.rs.
+    /// The app that opens it (`AppDef.id`) and how: edit | read. See
+    /// src/apps/.
     app: string,
     app-name: string,
     mode: string,
@@ -84,4 +98,6 @@ export struct WifiNet {
     active: bool,
 }
 
-export enum Page { home, files, settings, notebook, placeholder }
+/// Shell pages have the status bar; `app` is the app named by
+/// `AppWindow.app`, full screen.
+export enum Page { home, files, settings, app, placeholder }

@@ -3,7 +3,22 @@
 // finger moves, then settled; see event_loop.rs).
 import { Theme, FileEntry } from "theme.slint";
 import { Icon } from "icons.slint";
-import { IconButton, ListRow } from "widgets.slint";
+import { Shell } from "data.slint";
+import { IconButton, ListRow, TextButton } from "widgets.slint";
+import { ActionBar } from "manage.slint";
+
+/// Picked or not, while picking files: a filled box with a tick, or an empty
+/// one (the choice shows nowhere else, so it's marked; AGENTS.md rule 2).
+component PickMark inherits Rectangle {
+    in property <bool> on;
+    width: 26px;
+    height: 26px;
+    border-radius: Theme.radius-small;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: root.on ? Theme.ink : Theme.paper;
+    if root.on: Icon { name: "check"; size: 20px; color: Theme.paper; }
+}
 
 component Thumb inherits Rectangle {
     in property <FileEntry> file;
@@ -14,7 +29,7 @@ component Thumb inherits Rectangle {
     clip: true;
 
     // Ruled paper with the notebook's strokes on top.
-    if root.file.kind == "notebook": Rectangle {
+    if root.file.card == "sheet": Rectangle {
         for i in 8: Rectangle {
             x: 10px;
             y: (i + 1) * parent.height / 9;
@@ -29,7 +44,14 @@ component Thumb inherits Rectangle {
             image-fit: fill;
         }
     }
-    if root.file.kind != "notebook": Icon {
+    // A document's preview (cover or page), once rendered.
+    if root.file.card == "page" && root.file.thumb.width > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.file.thumb;
+        image-fit: contain;
+    }
+    if root.file.kind == "folder" || (root.file.card != "sheet" && root.file.thumb.width == 0): Icon {
         name: root.file.icon;
         size: 44px;
         color: root.file.kind == "folder" ? Theme.muted : Theme.ink;
@@ -58,12 +80,18 @@ component Thumb inherits Rectangle {
 
 component FileCard inherits Rectangle {
     in property <FileEntry> file;
+    in property <bool> picking;
     callback clicked();
     VerticalLayout {
         spacing: 4px;
         Thumb {
             file: root.file;
             vertical-stretch: 1;
+            if root.picking: PickMark {
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                on: root.file.selected;
+            }
         }
         Text { text: root.file.name; font-size: Theme.font-body; font-weight: 700; overflow: elide; }
         Text { text: root.file.detail; font-size: Theme.font-small; color: Theme.muted; overflow: elide; }
@@ -74,6 +102,10 @@ component FileCard inherits Rectangle {
 export component FileBrowser inherits Rectangle {
     in property <[FileEntry]> files;
     in property <bool> grid: true;
+    /// Taps pick files (marked) instead of opening them.
+    in property <bool> picking;
+    in property <string> empty-text: "Nothing here yet";
+    in property <string> empty-hint: "Tap + to start a notebook.";
     /// Thumbnails about 160 px wide, as many as fit.
     in property <int> columns: max(2, floor((self.width + Theme.gap) / (160px + Theme.gap)));
     callback open(FileEntry);
@@ -90,8 +122,8 @@ export component FileBrowser inherits Rectangle {
         padding-top: 48px;
         spacing: 12px;
         HorizontalLayout { alignment: center; Icon { name: "notebook"; size: 56px; color: Theme.muted; } }
-        Text { text: "Nothing here yet"; font-size: Theme.font-large; font-weight: 700; horizontal-alignment: center; }
-        Text { text: "Tap + to start a notebook."; color: Theme.muted; horizontal-alignment: center; }
+        Text { text: root.empty-text; font-size: Theme.font-large; font-weight: 700; horizontal-alignment: center; }
+        if root.empty-hint != "": Text { text: root.empty-hint; color: Theme.muted; horizontal-alignment: center; }
     }
 
     if root.grid: Flickable {
@@ -103,6 +135,7 @@ export component FileBrowser inherits Rectangle {
             width: root.cell-w;
             height: root.cell-h;
             file: f;
+            picking: root.picking;
             clicked => { root.open(f); }
         }
     }
@@ -116,8 +149,13 @@ export component FileBrowser inherits Rectangle {
             title: f.name;
             detail: f.detail;
             trailing: f.starred ? "starred" : "";
-            chevron: f.kind == "folder";
+            chevron: f.kind == "folder" && !root.picking;
             clicked => { root.open(f); }
+            if root.picking: PickMark {
+                x: parent.width - self.width - 8px;
+                y: (parent.height - self.height) / 2;
+                on: f.selected;
+            }
         }
     }
 }
@@ -137,40 +175,111 @@ export component FilesPage inherits Rectangle {
     in-out property <bool> grid;
     callback open(FileEntry);
     callback up();
-    callback new();
+    /// The + and sort buttons: open their dropdown under (x, y), the
+    /// button's bottom-right corner in window coordinates.
+    callback new-menu(length, length);
+    callback sort-menu(length, length);
+    callback delete-forever();
+    callback empty-trash();
+    property <bool> trash: Shell.view == "trash";
+    property <bool> picking: Shell.selecting || root.trash;
 
     VerticalLayout {
         padding: Theme.pad;
+        padding-bottom: root.picking ? 0 : Theme.pad;
         spacing: Theme.gap;
         HorizontalLayout {
             spacing: 4px;
             height: 56px;
-            if root.path != "": VerticalLayout {
+            if root.path != "" && !Shell.selecting: VerticalLayout {
                 alignment: center;
                 IconButton { icon: "chevron-left"; clicked => { root.up(); } }
             }
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 1;
-                Text { text: root.title; font-size: Theme.font-title; font-weight: 800; overflow: elide; }
                 Text {
-                    text: (root.path == "" ? "" : "My files / " + root.path + " · ") + root.files.length + (root.files.length == 1 ? " item" : " items");
+                    text: Shell.selecting ? (Shell.selected-count == 0 ? "Select files" : Shell.selected-count + " selected") : root.title;
+                    font-size: Theme.font-title;
+                    font-weight: 800;
+                    overflow: elide;
+                }
+                Text {
+                    text: Shell.selecting ? "Tap files to pick them"
+                        : root.trash ? (root.files.length == 0 ? "Empty" : "Tap items to restore or delete them")
+                        : (root.path == "" ? "" : "My files / " + root.path + " · ") + root.files.length + (root.files.length == 1 ? " item" : " items");
                     font-size: Theme.font-small;
                     color: Theme.muted;
+                    overflow: elide;
                 }
             }
-            VerticalLayout { alignment: center; IconButton { icon: "search"; } }
-            VerticalLayout { alignment: center; IconButton { icon: "sort"; } }
-            VerticalLayout { alignment: center; IconButton { icon: "plus"; clicked => { root.new(); } } }
-            Rectangle { width: 8px; }
-            VerticalLayout { alignment: center; ViewSwitch { grid <=> root.grid; } }
+            // Selecting: select all, done.
+            if Shell.selecting && root.files.length > 0: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                TextButton { text: "Select all"; clicked => { Shell.select-all(); } }
+            }
+            if Shell.selecting: VerticalLayout {
+                alignment: center;
+                IconButton { icon: "close"; clicked => { Shell.end-select(); } }
+            }
+            if root.trash && !Shell.selecting && root.files.length > 0: VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                TextButton { text: "Empty trash"; icon: "trash"; clicked => { root.empty-trash(); } }
+            }
+            // Browsing: sort and new (folders), select, grid/list.
+            if !root.picking && Shell.view == "folder": VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "sort";
+                    clicked => { root.sort-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height); }
+                }
+            }
+            if !root.picking && Shell.view == "folder": VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "plus";
+                    clicked => { root.new-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height); }
+                }
+            }
+            if !root.picking && root.files.length > 0: VerticalLayout {
+                alignment: center;
+                IconButton { icon: "select"; clicked => { Shell.selecting = true; } }
+            }
+            if !Shell.selecting: Rectangle { width: 8px; }
+            if !Shell.selecting: VerticalLayout { alignment: center; ViewSwitch { grid <=> root.grid; } }
         }
         Rectangle { height: 1px; background: Theme.line; }
+        if Shell.notice != "": HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout { alignment: center; Icon { name: "warning"; size: 22px; } }
+            Text { text: Shell.notice; font-size: Theme.font-body; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+            IconButton { icon: "close"; clicked => { Shell.notice = ""; } }
+        }
         FileBrowser {
             vertical-stretch: 1;
             files: root.files;
             grid: root.grid;
-            open(f) => { root.open(f); }
+            picking: root.picking;
+            empty-text: root.trash ? "The Trash is empty" : Shell.view == "folder" ? "Nothing here yet" : "Nothing here";
+            empty-hint: Shell.view == "folder" ? "Tap + for a notebook or a folder." : "";
+            open(f) => {
+                if root.picking {
+                    Shell.toggle-select(f.path);
+                } else {
+                    root.open(f);
+                }
+            }
+        }
+        if root.picking: Rectangle {
+            height: bar.height;
+            // Out to the screen edges, past the page padding.
+            bar := ActionBar {
+                x: -Theme.pad;
+                width: root.width;
+                delete-forever => { root.delete-forever(); }
+            }
         }
     }
 }

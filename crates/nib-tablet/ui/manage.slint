@@ -1,0 +1,242 @@
+// File management: the + and sort dropdowns, the name dialog (new folder,
+// rename), the move picker, the confirm dialog and the selection's action
+// bar. Everything is a tap; nothing is dragged (e-ink drags are slow and
+// ghost). State lives in `Shell` and src/library_ui.rs.
+import { Theme, FileEntry, MenuItem } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Shell } from "data.slint";
+import { Card, IconButton, ListRow, TextButton, TextField } from "widgets.slint";
+import { Keyboard } from "keyboard.slint";
+
+/// A dropdown under the button that opened it: one row per item.
+export component Dropdown inherits Card {
+    in property <[MenuItem]> items;
+    callback picked(string);
+    width: 240px;
+    height: root.items.length * Theme.row + 2 * 4px;
+    for item[i] in root.items: Rectangle {
+        y: 4px + i * Theme.row;
+        height: Theme.row;
+        HorizontalLayout {
+            padding-left: Theme.pad;
+            padding-right: Theme.pad;
+            spacing: 12px;
+            VerticalLayout { alignment: center; Icon { name: item.icon; size: 22px; } }
+            Text { text: item.label; font-size: Theme.font-body; vertical-alignment: center; horizontal-stretch: 1; }
+            if item.checked: VerticalLayout { alignment: center; Icon { name: "check"; size: 20px; } }
+        }
+        if i > 0: Rectangle { y: 0; x: Theme.pad; width: parent.width - 2 * Theme.pad; height: 1px; background: Theme.line; }
+        TouchArea { clicked => { root.picked(item.id); } }
+    }
+}
+
+/// New folder / rename: the name, typed on the on-screen keyboard.
+export component NameDialog inherits Card {
+    in property <length> available-width;
+    width: root.available-width;
+    height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        padding: Theme.pad;
+        spacing: 10px;
+        Text {
+            text: Shell.name-mode == "rename" ? "Rename" : "New folder";
+            font-size: Theme.font-title;
+            font-weight: 800;
+        }
+        TextField {
+            text: Shell.name-text;
+            placeholder: Shell.name-mode == "rename" ? "New name" : "Folder name";
+        }
+        if Shell.name-error != "": Text { text: Shell.name-error; font-size: Theme.font-small; color: Theme.danger; }
+        Keyboard { key(k) => { Shell.name-key(k); } }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: end;
+            TextButton { text: "Cancel"; clicked => { Shell.name-mode = ""; } }
+            TextButton {
+                text: Shell.name-mode == "rename" ? "Rename" : "Create";
+                icon: Shell.name-mode == "rename" ? "rename" : "folder-plus";
+                clicked => { Shell.name-done(); }
+            }
+        }
+    }
+}
+
+/// Where should the selection go: tap into folders, then Move here.
+export component MovePicker inherits Card {
+    in property <length> available-width;
+    in property <length> available-height;
+    width: root.available-width;
+    // As tall as its folders (three rows at least), up to the space there is.
+    property <length> chrome: head.preferred-height + foot.preferred-height + 2 * Theme.pad;
+    property <length> list-h: min(max(3, Shell.move-folders.length) * Theme.row, root.available-height - self.chrome);
+    height: self.chrome + self.list-h;
+
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: 0;
+        head := VerticalLayout {
+            spacing: 6px;
+            padding-bottom: Theme.gap;
+            Text {
+                text: "Move " + Shell.selected-count + (Shell.selected-count == 1 ? " item" : " items");
+                font-size: Theme.font-title;
+                font-weight: 800;
+            }
+            HorizontalLayout {
+                height: Theme.control;
+                spacing: 4px;
+                if Shell.move-path != "": IconButton {
+                    icon: "chevron-left";
+                    clicked => {
+                        // Up one folder.
+                        Shell.move-browse("..");
+                    }
+                }
+                Icon { y: (Theme.control - 22px) / 2; name: "folder"; size: 22px; }
+                Text {
+                    text: Shell.move-path == "" ? "My files" : Shell.move-path;
+                    font-size: Theme.font-large;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Rectangle { height: Theme.stroke; background: Theme.ink; }
+        }
+        Rectangle {
+            height: root.list-h;
+            clip: true;
+            if Shell.move-folders.length == 0: Text {
+                y: 20px;
+                text: "No folders in here.";
+                color: Theme.muted;
+                font-size: Theme.font-body;
+            }
+            Flickable {
+                content-height: Shell.move-folders.length * Theme.row;
+                for f[i] in Shell.move-folders: ListRow {
+                    y: i * Theme.row;
+                    height: Theme.row;
+                    icon: "folder";
+                    title: f.name;
+                    chevron: true;
+                    clicked => { Shell.move-browse(f.path); }
+                }
+            }
+        }
+        foot := VerticalLayout {
+            spacing: 8px;
+            padding-top: Theme.gap;
+            if Shell.move-error != "": Text { text: Shell.move-error; font-size: Theme.font-small; color: Theme.danger; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                TextButton { text: "Cancel"; clicked => { Shell.move-open = false; } }
+                TextButton { text: "Move here"; icon: "move-to"; clicked => { Shell.move-here(); } }
+            }
+        }
+    }
+}
+
+/// "Are you sure?" before something that can't be undone.
+export component ConfirmDialog inherits Card {
+    in property <string> title;
+    in property <string> text;
+    in property <string> action;
+    callback confirm();
+    callback cancel();
+    width: 460px;
+    height: body.preferred-height;
+    body := VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        Text { text: root.title; font-size: Theme.font-large; font-weight: 800; }
+        Text { text: root.text; font-size: Theme.font-body; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.gap;
+            TextButton { text: "Cancel"; clicked => { root.cancel(); } }
+            TextButton { text: root.action; icon: "trash"; clicked => { root.confirm(); } }
+        }
+    }
+}
+
+/// A button of the action bar: icon and label; greyed and inert when off.
+component Action inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: Theme.control;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon { name: root.icon; size: 22px; color: root.enabled ? Theme.ink : Theme.line; }
+        }
+        Text {
+            text: root.label;
+            font-size: Theme.font-body;
+            font-weight: 700;
+            color: root.enabled ? Theme.ink : Theme.line;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+}
+
+/// The selection's actions, on the bottom edge while selecting.
+export component ActionBar inherits Rectangle {
+    callback delete-forever();
+    height: Theme.control + Theme.stroke;
+    background: Theme.paper;
+    Rectangle { y: 0; height: Theme.stroke; background: Theme.ink; }
+    HorizontalLayout {
+        y: Theme.stroke;
+        height: Theme.control;
+        if Shell.view != "trash": Action {
+            horizontal-stretch: 1;
+            icon: "rename";
+            label: "Rename";
+            enabled: Shell.selected-count == 1;
+            clicked => { Shell.ask-rename(); }
+        }
+        if Shell.view != "trash": Action {
+            horizontal-stretch: 1;
+            icon: "move-to";
+            label: "Move";
+            enabled: Shell.selected-count > 0;
+            clicked => { Shell.ask-move(); }
+        }
+        if Shell.view != "trash": Action {
+            horizontal-stretch: 1;
+            icon: "trash";
+            label: "Delete";
+            enabled: Shell.selected-count > 0;
+            clicked => { Shell.trash-selected(); }
+        }
+        if Shell.view == "trash": Action {
+            horizontal-stretch: 1;
+            icon: "restore";
+            label: "Restore";
+            enabled: Shell.selected-count > 0;
+            clicked => { Shell.restore-selected(); }
+        }
+        if Shell.view == "trash": Action {
+            horizontal-stretch: 1;
+            icon: "trash";
+            label: "Delete forever";
+            enabled: Shell.selected-count > 0;
+            clicked => { root.delete-forever(); }
+        }
+    }
+}

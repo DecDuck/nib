@@ -27,7 +27,7 @@ export component StatusBar inherits Rectangle {
                 spacing: 10px;
                 VerticalLayout {
                     alignment: center;
-                    Icon { name: "menu"; size: 22px; }
+                    Icon { name: "menu"; size: 20px; }
                 }
                 Wordmark { size: 24px; }
             }
@@ -39,14 +39,14 @@ export component StatusBar inherits Rectangle {
             HorizontalLayout {
                 alignment: end;
                 padding-right: 8px;
-                spacing: 10px;
+                spacing: 8px;
                 VerticalLayout {
                     alignment: center;
-                    Icon { name: Net.on && Net.state == "connected" ? "wifi" : "wifi-off"; size: 20px; }
+                    Icon { name: Net.on && Net.state == "connected" ? "wifi" : "wifi-off"; size: 17px; }
                 }
                 VerticalLayout {
                     alignment: center;
-                    BatteryGlyph { percent: root.battery-percent; charging: root.battery-charging; }
+                    BatteryGlyph { width: 26px; height: 13px; percent: root.battery-percent; charging: root.battery-charging; }
                 }
                 Text {
                     text: root.battery-percent + "%" + (root.battery-charging ? "+" : "");
@@ -56,7 +56,7 @@ export component StatusBar inherits Rectangle {
                 }
                 VerticalLayout {
                     alignment: center;
-                    Icon { name: "chevron-down"; size: 16px; }
+                    Icon { name: "chevron-down"; size: 14px; }
                 }
             }
             TouchArea { clicked => { root.quick(); } }

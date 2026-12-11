@@ -10,6 +10,8 @@ use crate::geom::DirtyRect;
 use crate::pixel::Bgrx;
 
 const BLACK: Bgrx = Bgrx::new(0, 0, 0);
+/// How strongly a highlighter tints what is under it (0 = not at all).
+const HIGHLIGHT_ALPHA: f32 = 0.5;
 /// Most layers a notebook can have.
 pub const MAX_LAYERS: usize = 8;
 
@@ -28,6 +30,7 @@ struct Stroke {
     wet: bool,
     bbox: DirtyRect,
     layer: u8,
+    highlight: bool,
 }
 
 /// A stroke as stored on disk, in canvas-relative coordinates.
@@ -37,6 +40,22 @@ pub struct StrokeData {
     pub pts: Vec<Pt>,
     /// Layer index, 0 = bottom.
     pub layer: u8,
+    /// A highlighter stroke: a translucent tint over what is under it, not
+    /// solid ink.
+    pub highlight: bool,
+}
+
+impl StrokeData {
+    /// The layer byte as stored: the layer index, with bit 7 set for a
+    /// highlighter stroke (files from before highlighters never set it).
+    pub fn layer_byte(&self) -> u8 {
+        self.layer | if self.highlight { 0x80 } else { 0 }
+    }
+
+    /// Split a stored layer byte into (layer, highlight).
+    pub fn from_layer_byte(b: u8) -> (u8, bool) {
+        (b & 0x7f, b & 0x80 != 0)
+    }
 }
 
 /// One layer's settings (its strokes carry its index).
@@ -91,9 +110,15 @@ impl Ink {
 
     /// Start a stroke on the current layer that dries to `color`. Returns
     /// the area to repaint.
+    #[cfg(test)]
     pub fn begin(&mut self, p: Pt, color: Bgrx) -> DirtyRect {
+        self.begin_stroke(p, color, false)
+    }
+
+    /// [`begin`](Self::begin), for a highlighter stroke if `highlight`.
+    pub fn begin_stroke(&mut self, p: Pt, color: Bgrx, highlight: bool) -> DirtyRect {
         let bbox = bounds(p);
-        self.strokes.push(Stroke { pts: vec![p], color, wet: true, bbox, layer: self.current as u8 });
+        self.strokes.push(Stroke { pts: vec![p], color, wet: true, bbox, layer: self.current as u8, highlight });
         bbox
     }
 
@@ -116,7 +141,8 @@ impl Ink {
         let mut area = DirtyRect::default();
         for s in self.strokes.iter_mut().filter(|s| s.wet) {
             s.wet = false;
-            let looks_final = style == WetStyle::Color && !s.color.is_chromatic();
+            // A wet highlighter is a stipple, never its final tint.
+            let looks_final = style == WetStyle::Color && !s.color.is_chromatic() && !s.highlight;
             if !looks_final {
                 area = area.union(s.bbox);
             }
@@ -347,7 +373,10 @@ impl Ink {
     /// Every stroke, shifted by `-origin` (panel → canvas coordinates).
     pub fn export(&self, origin: (f32, f32)) -> Vec<StrokeData> {
         let shift = |p: &Pt| Pt { x: p.x - origin.0, y: p.y - origin.1, r: p.r };
-        self.strokes.iter().map(|s| StrokeData { color: s.color, pts: s.pts.iter().map(shift).collect(), layer: s.layer }).collect()
+        self.strokes
+            .iter()
+            .map(|s| StrokeData { color: s.color, pts: s.pts.iter().map(shift).collect(), layer: s.layer, highlight: s.highlight })
+            .collect()
     }
 
     /// Replace all strokes with `strokes` (dry), shifted by `+origin` and
@@ -358,7 +387,7 @@ impl Ink {
         for s in strokes.iter().filter(|s| !s.pts.is_empty()) {
             let pts: Vec<Pt> = s.pts.iter().map(place).collect();
             let layer = s.layer.min(MAX_LAYERS as u8 - 1);
-            self.strokes.push(Stroke { bbox: bbox_of(&pts), pts, color: s.color, wet: false, layer });
+            self.strokes.push(Stroke { bbox: bbox_of(&pts), pts, color: s.color, wet: false, layer, highlight: s.highlight });
         }
         let current = self.current;
         let layers = self.layers.clone();
@@ -377,6 +406,12 @@ impl Ink {
         }
     }
 
+    /// Whether a visible highlighter stroke overlaps `area` (painting over it
+    /// again would darken it: the area must be redrawn from what is under it).
+    pub fn highlights_in(&self, area: DirtyRect) -> bool {
+        self.strokes.iter().any(|s| s.highlight && self.visible(s.layer) && !s.bbox.intersect(area).is_empty())
+    }
+
     /// Draw every visible stroke that overlaps `clip`, clipped to it, bottom
     /// layer first.
     pub fn paint(&self, px: &mut [Bgrx], stride: usize, clip: DirtyRect) {
@@ -386,6 +421,10 @@ impl Ink {
                 continue;
             }
             for s in self.strokes.iter().filter(|s| s.layer == layer && !s.bbox.intersect(clip).is_empty()) {
+                if s.highlight {
+                    highlight(px, stride, clip.intersect(s.bbox), &s.pts, s.color, s.wet);
+                    continue;
+                }
                 let color = match (s.wet, self.wet_style) {
                     (true, WetStyle::Black) => BLACK,
                     _ => s.color,
@@ -442,23 +481,65 @@ pub fn point_in_polygon(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
 
 /// A stroke: a disc at the first point, then [`segment`]s.
 pub fn polyline(px: &mut [Bgrx], stride: usize, clip: DirtyRect, pts: &[Pt], color: Bgrx) {
+    trace(pts, |p| stamp(px, stride, clip, p, color));
+}
+
+/// One segment of a line, `a → b` (overlays: the selection frame).
+pub fn segment(px: &mut [Bgrx], stride: usize, clip: DirtyRect, a: Pt, b: Pt, color: Bgrx) {
+    polyline(px, stride, clip, &[a, b], color);
+}
+
+/// Every disc a stroke is made of: one at the first point, then discs along
+/// each segment close enough together to leave no gaps.
+fn trace(pts: &[Pt], mut disc: impl FnMut(Pt)) {
     if let Some(&p) = pts.first() {
-        stamp(px, stride, clip, p, color);
+        disc(p);
     }
     for pair in pts.windows(2) {
-        segment(px, stride, clip, pair[0], pair[1], color);
+        let (a, b) = (pair[0], pair[1]);
+        let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
+        let step = (a.r.min(b.r) * 0.5).max(0.5);
+        let n = (len / step).ceil().max(1.0) as u32;
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            disc(Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, r: a.r + (b.r - a.r) * t });
+        }
     }
 }
 
-/// Stamp discs along `a → b`, close enough together to leave no gaps.
-pub fn segment(px: &mut [Bgrx], stride: usize, clip: DirtyRect, a: Pt, b: Pt, color: Bgrx) {
-    let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
-    let step = (a.r.min(b.r) * 0.5).max(0.5);
-    let n = (len / step).ceil().max(1.0) as u32;
-    for i in 1..=n {
-        let t = i as f32 / n as f32;
-        let p = Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, r: a.r + (b.r - a.r) * t };
-        stamp(px, stride, clip, p, color);
+/// A highlighter stroke in `area`: everything it covers is tinted once
+/// (multiplied by `color` lightened to [`HIGHLIGHT_ALPHA`]), so ink under it
+/// stays dark and the stroke doesn't darken where it crosses itself. Wet, it
+/// is a black stipple instead: the 1-bit fast refresh would show a light tint
+/// as white.
+fn highlight(px: &mut [Bgrx], stride: usize, area: DirtyRect, pts: &[Pt], color: Bgrx, wet: bool) {
+    if area.is_empty() {
+        return;
+    }
+    let (w, h) = (area.w as usize, area.h as usize);
+    let mut covered = vec![false; w * h];
+    trace(pts, |p| {
+        disc_rows(area, p, |y, x0, x1| {
+            let row = (y - area.y) as usize * w;
+            covered[row + (x0 - area.x) as usize..row + (x1 - area.x) as usize].fill(true);
+        })
+    });
+    let tint = |c: u8| 255.0 - (255.0 - c as f32) * HIGHLIGHT_ALPHA;
+    let (tr, tg, tb) = (tint(color.r), tint(color.g), tint(color.b));
+    let mul = |d: u8, t: f32| (d as f32 * t / 255.0).round() as u8;
+    for dy in 0..h {
+        let y = area.y as usize + dy;
+        for dx in (0..w).filter(|&dx| covered[dy * w + dx]) {
+            let x = area.x as usize + dx;
+            let Some(d) = px.get_mut(y * stride + x) else { continue };
+            if wet {
+                if x % 2 == 0 && y % 2 == 0 {
+                    *d = BLACK;
+                }
+            } else {
+                *d = Bgrx::new(mul(d.r, tr), mul(d.g, tg), mul(d.b, tb));
+            }
+        }
     }
 }
 
@@ -640,6 +721,35 @@ mod tests {
         assert_eq!((ink.current_layer(), ink.export((0.0, 0.0))[0].layer), (0, 0));
         ink.delete_layer();
         assert_eq!((ink.layers().len(), ink.len()), (1, 0));
+    }
+
+    #[test]
+    fn highlighter_tints_once_and_keeps_ink_under_it() {
+        let yellow = Bgrx::new(255, 220, 0);
+        let mut ink = Ink::default();
+        // Black ink, then a highlighter that doubles back over itself.
+        ink.begin(Pt { x: 30.0, y: 10.0, r: 1.5 }, BLACK);
+        ink.extend(Pt { x: 30.0, y: 50.0, r: 1.5 });
+        let r = 6.0;
+        ink.begin_stroke(Pt { x: 5.0, y: 30.0, r }, yellow, true);
+        ink.extend(Pt { x: 55.0, y: 30.0, r });
+        ink.extend(Pt { x: 10.0, y: 31.0, r });
+        let mut px = vec![Bgrx::WHITE; W * W];
+        ink.paint(&mut px, W, ALL);
+        assert_eq!(px[30 * W + 20], BLACK, "wet: stipple on the even grid");
+        assert_eq!(px[31 * W + 21], Bgrx::WHITE, "wet: paper between the dots");
+        assert!(!ink.dry().is_empty(), "drying shows the real tint");
+        let mut px = vec![Bgrx::WHITE; W * W];
+        ink.paint(&mut px, W, ALL);
+        let once = px[30 * W + 20];
+        assert!(once != Bgrx::WHITE && once.b < 255 && once.r == 255, "tinted yellow: {once:?}");
+        assert_eq!(px[30 * W + 40], once, "the doubled-back part is no darker");
+        assert_eq!(px[30 * W + 30], BLACK, "ink under the highlighter stays black");
+        assert_eq!(px[5 * W + 20], Bgrx::WHITE, "paper outside is untouched");
+        // Saved and loaded, it is still a highlighter.
+        let saved = ink.export((0.0, 0.0));
+        assert!(saved[1].highlight && !saved[0].highlight);
+        assert_eq!(StrokeData::from_layer_byte(saved[1].layer_byte()), (0, true));
     }
 
     #[test]

@@ -28,16 +28,89 @@
 // turns the page, and a tap in the middle opens the reader menu (reader.slint).
 // Annotate in that menu brings the strip back; its last cell (a tick instead
 // of Home) ends annotating.
-import { Theme, Palette } from "theme.slint";
-import { Icon } from "icons.slint";
-import { Card, NumberPad, TextField } from "widgets.slint";
-import { ReaderBar, ReaderPanel, GoToDialog, FontWarning } from "reader.slint";
+//
+// Its Rust side is src/apps/notebook: it reads and sets `NotebookUi`, the
+// app's state, and handles its callbacks. `NotebookApp` is the page as the
+// shell places it; `NotebookOverlays` the template picker, shown over the
+// shell's pages when the + menu's Notebook is picked.
+import { Theme, Palette } from "../../theme.slint";
+import { Icon } from "../../icons.slint";
+import { Card, NumberPad, TextField } from "../../widgets.slint";
+import { ReaderTop, ReaderBottom, GoToDrop, FontDrop, OptionsDrop, FontWarning } from "reader.slint";
+import { TemplatePicker } from "templates.slint";
 
 export struct Brush { name: string, icon: string, }
 
 /// A row of the layer flyout (top layer first). `index` counts from the
 /// bottom layer, 0.
 export struct LayerRow { index: int, visible: bool, }
+
+/// The notebook app's state, shared with its Rust side: what is open, the
+/// tools, the reader, and the template picker.
+export global NotebookUi {
+    /// The open file's name.
+    in-out property <string> title: "Quick sheet";
+    /// blank | ruled | infinite | document
+    in-out property <string> template: "blank";
+    /// How far the page is scrolled down (set by Rust while dragging).
+    in-out property <length> scroll;
+
+    // Tools.
+    in-out property <int> accent-index: 0;
+    in-out property <int> brush-index;
+    /// Stroke width, percent of the brush's own.
+    in-out property <int> size-percent: 100;
+    in-out property <bool> eraser;
+    /// The select tool is on (wins over the brush), and its mode.
+    in-out property <bool> select-tool;
+    in-out property <bool> select-area;
+    /// Finger drags scroll the page (otherwise fingers on it are ignored).
+    in-out property <bool> move-tool;
+    in-out property <bool> tools-open;
+    /// Open flyout: "" | "layers" | "brush" | "size" | "colour".
+    in-out property <string> menu;
+    /// The size dialog is open (the canvas takes no ink meanwhile).
+    in-out property <bool> size-open;
+    /// Layers, top first, and the current one (set by Rust).
+    in-out property <[LayerRow]> layers: [{ index: 0, visible: true }];
+    in-out property <int> current-layer;
+    /// add | delete | up | down (the current layer), pick | toggle (`index`).
+    callback layer-op(string, int);
+
+    // Reader mode: a document open (set by Rust).
+    in-out property <bool> reader;
+    in-out property <image> page-image;
+    /// 0-based.
+    in-out property <int> page;
+    in-out property <int> pages;
+    in-out property <bool> reflowable;
+    in-out property <int> font-size;
+    /// The document has notes (changing the font size asks first).
+    in-out property <bool> has-notes;
+    /// Why the document couldn't be opened, or "".
+    in-out property <string> reader-error;
+    /// The pen writes on the pages.
+    in-out property <bool> annotate;
+    in-out property <bool> reader-menu;
+    /// The reader menu's open dropup: "" | "goto" | "font" | "options".
+    in-out property <string> reader-drop;
+    in-out property <bool> font-warning;
+    /// The font-size warning was accepted for this document.
+    in-out property <bool> font-warned;
+    /// A thin line along the bottom shows how far through the document is
+    /// (Rust loads and saves it).
+    in-out property <bool> reader-progress: true;
+    callback reader-progress-changed(bool);
+    callback turn(int);
+    callback go-to(int);
+    callback font-step(int);
+
+    // New notebook: pick a page style, then make it in `picker-folder`.
+    in-out property <bool> picker-open;
+    in-out property <string> picker-folder;
+    /// (folder, template id)
+    callback new-notebook(string, string);
+}
 
 export global Tools {
     // Index order must match `BRUSHES` in src/drawing.rs.
@@ -47,6 +120,7 @@ export global Tools {
         { name: "Marker", icon: "marker" },
         { name: "Pencil", icon: "pencil" },
         { name: "Calligraphy", icon: "calligraphy" },
+        { name: "Highlighter", icon: "highlighter" },
     ];
     /// Size presets, percent of the brush's own width.
     out property <[int]> sizes: [60, 100, 180];
@@ -282,15 +356,21 @@ export component NotebookPage inherits Rectangle {
     /// The pen writes on the pages.
     in-out property <bool> annotate;
     in-out property <bool> reader-menu;
-    in-out property <bool> go-to-open;
+    /// The reader menu's open dropup: "" | "goto" | "font" | "options".
+    in-out property <string> reader-drop;
     in-out property <bool> font-warning;
+    /// The font-size warning was accepted for this document.
+    in-out property <bool> font-warned;
     property <int> font-pending;
+    /// A thin line along the bottom shows how far through the document is.
+    in-out property <bool> reader-progress: true;
+    callback reader-progress-changed(bool);
     callback turn(int);
     callback go-to(int);
     callback font-step(int);
 
     /// Something covers the page that takes no ink (the canvas is off).
-    out property <bool> overlay-open: root.size-open || root.reader-menu || root.go-to-open || root.font-warning;
+    out property <bool> overlay-open: root.size-open || root.reader-menu || root.font-warning;
     property <bool> show-strip: !root.reader || root.annotate;
 
     // Ink area in window coordinates: the whole page.
@@ -372,6 +452,14 @@ export component NotebookPage inherits Rectangle {
         Text { text: "Couldn't open this document"; font-size: Theme.font-title; font-weight: 800; horizontal-alignment: center; }
         Text { text: root.reader-error; font-size: Theme.font-body; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
         Text { text: "Tap the middle of the page for the menu."; font-size: Theme.font-body; horizontal-alignment: center; }
+    }
+    // Progress: as far along the bottom edge as the page is through the document.
+    if root.reader && root.reader-progress && root.pages > 0: Rectangle {
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width * (root.page + 1) / root.pages;
+        height: Theme.stroke;
+        background: Theme.ink;
     }
     // Reading: left third back, right third on, middle the menu; a sideways
     // swipe turns too.
@@ -680,56 +768,68 @@ export component NotebookPage inherits Rectangle {
         background: Theme.paper;
     }
 
-    // Reader menu: tapping the page beside it closes it.
+    // Reader menu: a bar on the top and bottom edges, and the dropup open
+    // over its button. Tapping the page between them closes it.
     if root.reader-menu: TouchArea {
-        clicked => { root.reader-menu = false; }
+        clicked => {
+            root.reader-menu = false;
+            root.reader-drop = "";
+        }
     }
-    if root.reader-menu: ReaderBar {
-        x: Strip.margin;
-        y: Strip.margin;
-        width: parent.width - 2 * Strip.margin - Theme.shadow;
+    if root.reader-menu: ReaderTop {
+        y: 0;
+        width: parent.width;
         title: root.title;
         home => {
             root.reader-menu = false;
+            root.reader-drop = "";
             root.exit();
         }
     }
-    if root.reader-menu: ReaderPanel {
-        x: Strip.margin;
-        y: parent.height - self.height - Strip.margin - Theme.shadow;
-        width: parent.width - 2 * Strip.margin - Theme.shadow;
+    bottom := ReaderBottom {
+        visible: root.reader-menu;
+        y: parent.height - self.height;
+        width: parent.width;
         page: root.page;
         pages: root.pages;
         reflowable: root.reflowable;
-        font-size: root.font-size;
-        annotate <=> root.annotate;
+        drop <=> root.reader-drop;
         turn(d) => { root.turn(d); }
-        go-to => {
+        annotate => {
             root.reader-menu = false;
-            root.go-to-open = true;
+            root.reader-drop = "";
+            root.annotate = true;
         }
-        font-step(d) => {
-            if root.has-notes {
+    }
+    // Dropups stand a shadow's width above the bar.
+    property <length> drop-bottom: bottom.y - Theme.shadow - Theme.gap / 2;
+    if root.reader-menu && root.reader-drop == "goto": GoToDrop {
+        x: Theme.gap;
+        y: root.drop-bottom - self.height;
+        pages: root.pages;
+        go(p) => {
+            root.reader-drop = "";
+            root.go-to(p);
+        }
+    }
+    if root.reader-menu && root.reader-drop == "font": FontDrop {
+        x: min(bottom.font-x, parent.width - self.width - Theme.shadow - Theme.gap);
+        y: root.drop-bottom - self.height;
+        font-size: root.font-size;
+        step(d) => {
+            if root.has-notes && !root.font-warned {
                 root.font-pending = d;
-                root.reader-menu = false;
                 root.font-warning = true;
             } else {
                 root.font-step(d);
             }
         }
-        annotate-changed(on) => { root.reader-menu = false; }
     }
-    if root.go-to-open: TouchArea {
-        clicked => { root.go-to-open = false; }
-    }
-    if root.go-to-open: GoToDialog {
-        x: (parent.width - self.width) / 2;
-        y: 120px;
-        pages: root.pages;
-        go(p) => {
-            root.go-to-open = false;
-            root.go-to(p);
-        }
+    if root.reader-menu && root.reader-drop == "options": OptionsDrop {
+        x: parent.width - self.width - Theme.shadow - Theme.gap;
+        y: root.drop-bottom - self.height;
+        progress <=> root.reader-progress;
+        progress-changed(on) => { root.reader-progress-changed(on); }
     }
     if root.font-warning: TouchArea {
         clicked => { root.font-warning = false; }
@@ -739,6 +839,7 @@ export component NotebookPage inherits Rectangle {
         y: (parent.height - self.height) / 2;
         change => {
             root.font-warning = false;
+            root.font-warned = true;
             root.font-step(root.font-pending);
         }
         cancel => { root.font-warning = false; }
@@ -753,5 +854,87 @@ export component NotebookPage inherits Rectangle {
         y: 120px;
         value <=> root.size-percent;
         done => { root.size-open = false; }
+    }
+}
+
+/// The notebook app's page as the shell places it: `NotebookPage` bound to
+/// `NotebookUi`. Its canvas and ink holes are the shell's to read.
+export component NotebookApp inherits Rectangle {
+    callback exit();
+    out property <bool> overlay-open: page.overlay-open;
+    out property <length> canvas-x: page.canvas-x;
+    out property <length> canvas-y: page.canvas-y;
+    out property <length> canvas-width: page.canvas-width;
+    out property <length> canvas-height: page.canvas-height;
+    out property <length> ink-hole-x: page.ink-hole-x;
+    out property <length> ink-hole-y: page.ink-hole-y;
+    out property <length> ink-hole-width: page.ink-hole-width;
+    out property <length> ink-hole-height: page.ink-hole-height;
+    out property <length> flyout-hole-x: page.flyout-hole-x;
+    out property <length> flyout-hole-y: page.flyout-hole-y;
+    out property <length> flyout-hole-width: page.flyout-hole-width;
+    out property <length> flyout-hole-height: page.flyout-hole-height;
+
+    page := NotebookPage {
+        width: 100%;
+        height: 100%;
+        title: NotebookUi.title;
+        template: NotebookUi.template;
+        scroll: NotebookUi.scroll;
+        accent-index <=> NotebookUi.accent-index;
+        brush-index <=> NotebookUi.brush-index;
+        size-percent <=> NotebookUi.size-percent;
+        eraser <=> NotebookUi.eraser;
+        select-tool <=> NotebookUi.select-tool;
+        select-area <=> NotebookUi.select-area;
+        move-tool <=> NotebookUi.move-tool;
+        tools-open <=> NotebookUi.tools-open;
+        menu <=> NotebookUi.menu;
+        size-open <=> NotebookUi.size-open;
+        layers: NotebookUi.layers;
+        current-layer: NotebookUi.current-layer;
+        layer-op(op, i) => { NotebookUi.layer-op(op, i); }
+        reader: NotebookUi.reader;
+        page-image: NotebookUi.page-image;
+        page: NotebookUi.page;
+        pages: NotebookUi.pages;
+        reflowable: NotebookUi.reflowable;
+        font-size: NotebookUi.font-size;
+        has-notes: NotebookUi.has-notes;
+        reader-error: NotebookUi.reader-error;
+        annotate <=> NotebookUi.annotate;
+        reader-menu <=> NotebookUi.reader-menu;
+        reader-drop <=> NotebookUi.reader-drop;
+        font-warning <=> NotebookUi.font-warning;
+        font-warned <=> NotebookUi.font-warned;
+        reader-progress <=> NotebookUi.reader-progress;
+        reader-progress-changed(on) => { NotebookUi.reader-progress-changed(on); }
+        turn(d) => { NotebookUi.turn(d); }
+        go-to(p) => { NotebookUi.go-to(p); }
+        font-step(d) => { NotebookUi.font-step(d); }
+        exit => { root.exit(); }
+    }
+}
+
+/// The template picker for a new notebook, over whatever page shows.
+export component NotebookOverlays inherits Rectangle {
+    /// The shell's quick panel or sidebar is open: they close the picker.
+    in property <bool> shell-open;
+    changed shell-open => {
+        if self.shell-open {
+            NotebookUi.picker-open = false;
+        }
+    }
+    if NotebookUi.picker-open: TouchArea {
+        clicked => { NotebookUi.picker-open = false; }
+    }
+    if NotebookUi.picker-open: TemplatePicker {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        picked(t) => {
+            NotebookUi.picker-open = false;
+            NotebookUi.new-notebook(NotebookUi.picker-folder, t);
+        }
+        cancel => { NotebookUi.picker-open = false; }
     }
 }

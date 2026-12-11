@@ -10,7 +10,7 @@
 //! out at the panel's physical resolution, so a 12 pt font is 12 pt on the
 //! glass, into pages exactly the canvas size.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -66,6 +66,14 @@ pub struct Book {
     cache: Vec<(usize, Rendered)>,
     /// Pages asked for and not back yet (this generation).
     asked: Vec<usize>,
+}
+
+/// A preview of the document at `path`, `size` pixels with the picture
+/// fitted and centred on white: an EPUB's cover image (`epub.rs`) if it has
+/// one, else `page` (the first page for a reflowable book). Slow (it opens
+/// the document): call it off the UI thread.
+pub fn thumbnail(path: &Path, page: usize, size: (u32, u32)) -> Result<SharedPixelBuffer<Rgb8Pixel>, String> {
+    worker::thumbnail(path, page, size)
 }
 
 impl Book {
@@ -215,6 +223,27 @@ mod worker {
         }
     }
 
+    pub fn thumbnail(path: &Path, page: usize, size: (u32, u32)) -> Result<SharedPixelBuffer<Rgb8Pixel>, String> {
+        if let Some((bytes, media)) = crate::apps::notebook::epub::cover(path) {
+            match Document::from_bytes(&bytes, &media).and_then(|doc| render(&doc, 0, size, None)) {
+                Ok(r) => return Ok(r.image),
+                Err(e) => eprintln!("nib-tablet: cover of {}: {e}", path.display()),
+            }
+        }
+        (|| {
+            let mut doc = Document::open(path.to_string_lossy().as_ref())?;
+            let page = if doc.is_reflowable()? {
+                // A small page, so the first one shows a good part of the text.
+                doc.layout(360.0, 450.0, DEFAULT_FONT_SIZE)?;
+                0
+            } else {
+                page.min(doc.page_count()?.max(1) as usize - 1)
+            };
+            render(&doc, page, size, None).map(|r| r.image)
+        })()
+        .map_err(|e: mupdf::Error| e.to_string())
+    }
+
     /// Render `page` centred on a white canvas-sized image, fitted to it, or
     /// at `fixed_scale` (reflowable pages, which are the canvas size).
     fn render(doc: &Document, page: usize, size: (u32, u32), fixed_scale: Option<f32>) -> Result<Rendered, mupdf::Error> {
@@ -252,8 +281,14 @@ mod worker {
 mod worker {
     use super::*;
 
+    const MISSING: &str = "PDF and EPUB support isn't in this build (the reader feature)";
+
     pub fn run(_: PathBuf, _: (u32, u32), _: f32, _: Receiver<Request>, tx: Sender<Reply>) {
-        let _ = tx.send(Reply::Opened(Err("PDF and EPUB support isn't in this build (the reader feature)".into())));
+        let _ = tx.send(Reply::Opened(Err(MISSING.into())));
+    }
+
+    pub fn thumbnail(_: &Path, _: usize, _: (u32, u32)) -> Result<SharedPixelBuffer<Rgb8Pixel>, String> {
+        Err(MISSING.into())
     }
 }
 
@@ -294,6 +329,22 @@ mod tests {
         let bigger = book.relayout(20.0).unwrap();
         assert!(bigger > info.pages, "{bigger} pages at 20 pt vs {} at 12", info.pages);
         assert!(book.page(bigger - 1).is_ok());
+    }
+
+    #[test]
+    fn thumbnails_are_the_cover_or_a_page() {
+        let size = (240, 300);
+        let px = |b: &SharedPixelBuffer<Rgb8Pixel>, x: u32, y: u32| b.as_slice()[(y * size.0 + x) as usize];
+        // The EPUB's cover is teal, fitted to the height (2:3 in 4:5).
+        let cover = thumbnail(&sample("sample.epub"), 0, size).unwrap();
+        assert_eq!((cover.width(), cover.height()), size);
+        let c = px(&cover, 120, 30);
+        assert!(c.g > c.r + 40 && c.b > c.r + 40, "teal cover, got {c:?}");
+        assert_eq!(px(&cover, 2, 150), Rgb8Pixel::new(255, 255, 255), "white beside the cover");
+        // A PDF's page: page 2 has its red box, like every page.
+        let page = thumbnail(&sample("sample.pdf"), 1, size).unwrap();
+        assert!(page.as_slice().iter().any(|p| p.r > 180 && p.g < 100), "the red box shows");
+        assert!(thumbnail(&sample("sample.pdf"), 99, size).is_ok(), "a page past the end is the last");
     }
 
     #[test]

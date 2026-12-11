@@ -2946,6 +2946,7 @@ dependencies = [
  "fontique",
  "libc",
  "minifb",
+ "miniz_oxide 0.8.9",
  "mupdf",
  "nib-system",
  "png",

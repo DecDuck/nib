@@ -14,9 +14,19 @@
 1. `Display::poll_input` gives `InputEvent`s in panel pixels → Slint `WindowEvent`s (÷ scale factor 2).
 2. `update_timers_and_animations()`.
 3. `MinimalSoftwareWindow` (`ReusedBuffer`) renders straight into the panel buffer as `Bgrx` pixels.
-4. Each dirty rect goes through `refresh::classify`: any pixel whose channel spread is over 24 → `Refresh::Color`, otherwise `Refresh::Mono`.
-5. `Display::present`: on the device, `Color` → `Waveform::Color` (mode 4), `Mono` → `Waveform::MonoQuality` (mode 3).
+4. Each dirty rect goes through `refresh::split`: it is cut into 32 px cells, and only the cells holding colour (a pixel whose
+   channel spread is over 24) go out as `Refresh::Color`; the rest are `Refresh::Mono`. One coloured mark (the brand, a preview)
+   must not send a whole page through the slow colour waveform.
+5. Live ink goes out first, alone (`Refresh::Fast`, mode 0). The rest of the frame goes out through `Display::present_all`
+   as **one** update: on the device a single `quill_swap_regions` with a mode per rectangle (`Color` → mode 4,
+   `Mono` → mode 3), as the stock UI does, so the panel doesn't run several updates one after the other.
+   Drag and scroll frames are `Refresh::Scroll`: mode 2 (Animation), or `NIB_SCROLL_MODE`.
    The first frame uses `Waveform::ColorFull` to clear what xochitl left on the panel.
+6. A frame that no input caused and that holds no ink (a preview arriving, the clock) waits up to 150 ms (`HOLD`
+   in `event_loop.rs`) for others, so a burst of them is one refresh. Input flushes held updates at once.
+
+File previews are grey (`previews.rs` greys whatever an app renders): a coloured card would put every list
+repaint through the colour waveform.
 
 Everything below `Display` is hardware-specific. Everything above it must run in the simulator.
 
@@ -57,7 +67,16 @@ The log is written to `/home/root/nib/nib-tablet.log`.
 
 - Tested on Codex Linux 6.0.112 (glibc 2.43, Qt 6.10.3). This firmware's `libqsgepaper.so` has
   `EPFramebuffer::swapBuffers(QRect, EPScreenMode, flags)`, with no `EPContentType` parameter.
-  `quill-patches/0001` falls back to it. How colour vs mono is selected there is still unknown.
+  `quill-patches/0001` falls back to it. `EPScreenMode` is 0 Pen, 1 Mono, 2 Animation, 3 UI, 4 Content, 5 Sleep
+  (from the library's enum strings); nib uses 0 for ink, 2 for drags, 3 for mono UI and 4 for colour.
+- The rect swap is a wrapper: it copies `EPFramebuffer`'s own `EPScreenModeMap` (at `this+0x40`: seven `QRegion`s, one
+  per mode, then a seven-int mode translation table), calls `setModeForRegion(rect, mode)` on the copy and calls
+  `swapBuffers(QRegion, EPScreenModeMap, flags)`. `quill-patches/0002` does the same for many rects at once
+  (`quill_swap_regions`). It checks the wrapper's instructions at +0x2c, +0x38 and +0x78 first and reports the region
+  path unavailable if they differ (another firmware), and nib then swaps rect by rect. `NIB_NO_REGION_SWAP=1` forces
+  rect by rect.
+- `NIB_LOG_SWAPS=1` logs every swap (waveform, rect, share of the panel, time spent in the call) to `nib-tablet.log`.
+  The call returns once the update is queued; the panel takes longer to finish it.
 
 ## Shell (`ui/*.slint`)
 
@@ -69,23 +88,24 @@ The e-ink design rules are in `AGENTS.md`.
 | File | What it holds |
 | --- | --- |
 | `theme.slint` | Design tokens (`Theme`), ink `Palette`, the `Entry` / `FileEntry` structs, the `Page` enum |
-| `icons.slint` | `Icon`: stroked 24×24 line icons, picked by name |
+| `icons.slint` | `Icon`: stroked 24×24 line icons, picked by name. Mostly Heroicons outline v2.2.0 (MIT, notice in the file; round caps, stroke 1.5 of 24 scaled with the icon); the pen tools, page styles and shift keys are nib's own on the same grid |
 | `widgets.slint` | `IconButton`, `TextButton`, `Card` (outline plus hard offset shadow), `ListRow`, `LevelBar`, `Toggle`, `BatteryGlyph` |
 | `statusbar.slint` | Left: menu and wordmark, which open the sidebar. Centre: clock. Right: Wi-Fi and battery, which open quick actions |
 | `quick.slint` | Quick actions pull-down, narrow and stacked: a 3×2 grid of icon-only tiles (Home, Wi-Fi → Settings > Wi-Fi, Settings, Sleep, full Refresh, Rotate), the frontlight bar, then one line each for battery and Wi-Fi |
 | `sidebar.slint` | Left drawer: Home, My files, Quick sheet; pinned apps; views (Recent, Starred, tags, Trash); Settings |
 | `home.slint` | Date header, a sideways-scrolling row of app tiles, and the file explorer (grid or list) |
-| `files.slint` | `FileBrowser` (thumbnail grid or list, scrolls vertically) and `FilesPage` |
+| `files.slint` | `FileBrowser` (thumbnail grid or list, scrolls vertically; pick marks while selecting) and `FilesPage` (header for browsing, selecting and the Trash; the action bar) |
+| `manage.slint` | File management: the `Dropdown` (+ and sort menus), `NameDialog` (new folder, rename; on-screen keyboard), `MovePicker`, `ConfirmDialog`, `ActionBar` |
 | `settings.slint` | Two panes: categories on the left, details on the right. Only Wi-Fi, display and light, battery and About have content |
-| `notebook.slint` | Full-screen sheet with ruled lines for the Ruled template. Tools are a one-cell strip in the top right. Collapsed, it is three cells: the current tool and colour, the move toggle, and the current layer's number (which opens the layer flyout). Open, its cells are: collapse, move, layer, brush, size, colour, eraser and exit. Layer, brush, size and colour open a flyout joined to the left of their cell. The brush flyout also has Select strokes and Select area. The size flyout has three presets and a button for the size dialog (log slider 5–5000 %, − / +, number pad). Exposes the canvas geometry and the two ink holes |
-| `reader.slint` | Reader menu for a document: top bar (Home, title), bottom panel (page ‹ N of M ›, Go to page, Font size for EPUB, Annotate toggle), the go-to-page dialog and the font-size warning |
-| `templates.slint` | The "New notebook" picker: Blank (A4), Ruled (A4, 8 mm) and Infinite |
-| `data.slint` | `Shell` global: placeholder apps, pinned items and views; file lists filled from the library |
-| `app.slint` | `AppWindow`: page routing (`open(Entry)`, `open-file(FileEntry)`), overlays, sleep screen |
+| `apps/notebook/notebook.slint` | The notebook app: its state in the `NotebookUi` global, the page as the shell places it (`NotebookApp`), and its template picker (`NotebookOverlays`). The page is a full-screen sheet with ruled lines for the Ruled template. Tools are a one-cell strip in the top right. Collapsed, it is three cells: the current tool and colour, the move toggle, and the current layer's number (which opens the layer flyout). Open, its cells are: collapse, move, layer, brush, size, colour, eraser and exit. Layer, brush, size and colour open a flyout joined to the left of their cell. The brush flyout also has Select strokes and Select area. The size flyout has three presets and a button for the size dialog (log slider 5–5000 %, − / +, number pad). Exposes the canvas geometry and the two ink holes |
+| `apps/notebook/reader.slint` | Reader menu for a document: two thin bars on the screen edges (top: Home, title; bottom: ‹ N / M ›, Aa, pen, sliders), the dropups above the bottom bar's buttons (go to page, font size, the progress line) and the font-size warning |
+| `apps/notebook/templates.slint` | The "New notebook" picker: Blank (A4), Ruled (A4, 8 mm) and Infinite |
+| `data.slint` | `Shell` global: launcher tiles, pinned items and views; file lists filled from the library; the file types and + menu kinds the apps register |
+| `app.slint` | `AppWindow`: page routing (`open(Entry)`, `open-file(FileEntry)`; files and app tiles go to Rust as `launch-file` / `launch-app`), each app's page and overlays, sleep screen |
 
 - Shell pages (home, files, settings) have the status bar. Apps (notebook, placeholders) are full screen.
   A swipe down from the top edge opens quick actions anywhere, and its Home tile leaves the app.
-- The notebook page is always instantiated (and only hidden), so the canvas geometry is always valid.
+- The notebook's page is always instantiated (and only hidden), so the canvas geometry is always valid.
   `canvas-live` is true only when the notebook is showing with no sidebar, quick panel, picker, size dialog or sleep screen.
   The tool strip and any open flyout are the ink holes (two rects): the pen never inks there.
   Otherwise Rust treats the canvas as empty, so the pen does not ink.
@@ -94,35 +114,100 @@ The e-ink design rules are in `AGENTS.md`.
 - Design review: `cargo test -p nib-tablet -- --ignored screenshots` renders every state to
   `target/screenshots/*.png` at half size.
 
-## Library (notebooks on disk)
+## Apps
+
+An app is a Rust module under `src/apps/<id>/` and a Slint folder under `ui/apps/<id>/`. The shell (library,
+file browser, event loop) knows apps only through the registry in `src/apps/mod.rs`:
+
+- `AppDef` (a `static`, listed in `APPS`): its id and name; the file types it opens (`FileType`: extension, label,
+  icon, `edit`/`read`, card style `Sheet` or `Page`, whether the card shows a type badge); the kinds it adds to the
+  + menu (`NewKind`); and three functions:
+  - `preview(cx, item)`: the file's card picture. `Preview::Now` for something cheap (a notebook's strokes),
+    `Preview::Later { key, render }` for slow work, which runs on the preview thread and is kept per
+    `(path, key)`, or `None` for the type's icon. The shell greys whatever comes back.
+  - `make(ui, kind, folder)`: the + menu picked one of its kinds (the notebook shows its template picker).
+  - `start(ui, library)`: once at start-up. Binds the app's Slint callbacks and returns its `App`.
+- `trait App`, driven by the event loop through an `AppCx` (the window, the library, the ink layer, the panel):
+  `open(Launch)` (a file, or a launcher tile's name), `frame` (each turn while its page shows, before the frame is
+  drawn: apply UI requests), `save(force)`, `follow_move` (a file it may have open was renamed or moved),
+  `pen` (pen events, from the stroke's start), `surface` (what a finger at x, y is on: UI, a page to scroll, or a
+  palm) and `scroll`. `AppCx::page_turned(flash)` tells the loop the whole page changed.
+- Its UI state is an exported Slint global (`NotebookUi`), so its Rust side never touches `AppWindow`'s
+  properties. `app.slint` places its page (shown when `page == Page.app && app == "<id>"`) and its overlays.
+- Launching: a file goes to the app its extension is registered to (`FileEntry.app`); a launcher tile whose id
+  is an app's goes to it; any other tile shows the placeholder page. `LibraryUi::launch` sets `app` and
+  `Page.app` and leaves the request for the loop, which calls `open`. Leaving the page saves the app.
+
+To add one: write `src/apps/<id>/mod.rs` with its `APP` and `App`, add it to `APPS`; write
+`ui/apps/<id>/<id>.slint` with its global and page component, place it in `app.slint` and export its global;
+give its launcher tile in `data.slint` `kind: "app"` and the app's id.
+
+The notebook (`src/apps/notebook/`): `file.rs` (the `.ink` format), `run.rs` (the running app),
+`reader.rs` / `book.rs` / `epub.rs` (documents) and `notes.rs` (notes on a document). The ink layer itself
+(`drawing.rs`, `ink.rs`) is the shell's: the notebook loads it, saves it and hands it the pen.
+
+## Library (files on disk)
 
 - The root is `NIB_DATA`, else `/home/root/nib/data` on the device. The simulator uses `<temp>/nib-data`.
-- Folders are directories. Files are listed only if their extension is registered in `filetypes.rs`, which says which app
-  opens each type and in which mode (`edit` or `read`): `.ink` → Notebook (edit), `.pdf` / `.epub` → Notebook (read,
-  i.e. reader mode, below). Settings > File types lists the table.
-  Other files are ignored. Code: `store.rs` (disk), `library_ui.rs` (lists and navigation), `thumb.rs` (previews).
+- Folders are directories. Files are listed only if an app registers their extension (Apps, above), which says
+  which app opens each type and in which mode (`edit` or `read`): `.ink` → Notebook (edit), `.pdf` / `.epub` →
+  Notebook (read, i.e. reader mode, below). Settings > File types lists them.
+  Other files are ignored. Code: `store.rs` (disk), `library_ui.rs` (lists and navigation), `previews.rs` (previews).
+- An app may keep data on a file in its sidecar, `<file>.nib` (`store::sidecar`): not listed, and renamed, moved,
+  trashed and restored with the file.
 - `.ink` format v3, little-endian: `NIB\x03`, then `[u8 template, u8 layer count, u8 current layer, 0]`
   (template 0 blank, 1 ruled, 2 infinite). Then one flags byte per layer (bit 0 visible, bottom layer first), a `u32`
-  stroke count, and for each stroke `[r, g, b, layer]`, a `u32` point count and `(f32 x, f32 y, f32 radius)`
+  stroke count, and for each stroke `[r, g, b, layer]` (bit 7 of `layer` marks a highlighter stroke), a `u32` point count and `(f32 x, f32 y, f32 radius)`
   per point. Points are panel pixels relative to the canvas's top-left, so changes to the chrome don't move ink
   (scrolling is undone before saving). Version 2 files (`NIB\x02`, `[template, 0, 0, 0]`, no layer table) load
   as one layer; version 1 files (`NIB\x01`, no template byte) load as Blank. Thumbnails show visible layers only. Files are written to a temporary file and then renamed into place.
 - Saves happen once the pen is up and the ink has dried, and also when switching notebooks, leaving the
   notebook page, sleeping or quitting. Thumbnails and lists refresh when you leave the notebook page.
 - Sidebar "Quick sheet" and pinned notebooks open `<name>.ink` in the root folder. The file is only created once it has ink.
-  The ＋ button asks for a template, then makes "Notebook N" in the current folder.
+
+## File management
+
+Everything is a tap; nothing is dragged or long-pressed (e-ink drags are slow and ghost). Disk side: `manage.rs`;
+UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` global.
+
+- ＋ (home and folder pages) opens a dropdown under the button: Folder (asks for a name), then what each app can
+  make (`AppDef.new_kinds`; Notebook asks for a template and makes "Notebook N"). The pick goes to `Shell.make`,
+  and from there to the app's `make`.
+- Select (the circled tick in the files header) turns taps into picks: each card gets a box, ticked when picked
+  (the pick shows nowhere else, so it's marked). The header says how many, with Select all and ✕. A thin bar on the
+  bottom edge has Rename (one pick), Move and Delete. Leaving the page or opening another folder ends selecting.
+- Rename and new folder use the name dialog: the on-screen keyboard, the text edited in Rust. Names are trimmed and
+  may not be empty, contain `/` or `\`, start with a dot or pass 120 characters; a file keeps its extension.
+- Move opens a folder picker: tap into folders (‹ goes up), then Move here. The items being moved aren't offered,
+  and a folder can't go inside itself. A name already taken there is an error, shown in the picker.
+- Delete moves to the Trash (sidebar > Trash): `.trash/<id>/` holds the item and `.origin` (where it came from).
+  In the Trash a tap picks; the bar has Restore (back where it was, as "name 2" if the name is taken, recreating
+  the folder if need be) and Delete forever; the header has Empty trash. Both of those ask first.
+- A document's notes (`<doc>.nib`) are renamed, moved, trashed and restored with it.
+- Sort (folder pages): Name or Last edited, folders first either way; the current one is ticked. Kept in `.settings`
+  as `files.sort`.
+- If the notebook or document that's loaded (or a folder it is in) is renamed or moved, the app follows it
+  (`take_moves`, `App::follow_move`); if it's trashed, it is forgotten unsaved (it was saved when its page was left),
+  so nothing writes to the old path.
+- Errors (permissions, a vanished file) show on a line under the files header, with ✕ to dismiss.
 - Blank and Ruled pages are A4 (height = width × √2), and scroll vertically, stopping at the bottom. Infinite pans in every direction,
   including up and left of where it started (negative coordinates; thumbnails shift that ink into view).
 
 ## Reader mode (PDF, EPUB)
 
-- A document opens in the notebook page with `reader` set (`reader.rs`, `book.rs`, `notes.rs`; UI in
-  `notebook.slint` and `reader.slint`). Pages flip; nothing scrolls.
+- A document opens in the notebook page with `reader` set (`src/apps/notebook/`: `reader.rs`, `book.rs`,
+  `notes.rs`; UI in `ui/apps/notebook/`: `notebook.slint` and `reader.slint`). Pages flip; nothing scrolls.
 - Reading: the strip is hidden and the pen does nothing. A tap on the left third goes back, the right third
   goes on, a sideways swipe turns too, and a tap in the middle opens the menu. Every 6th turn is a flashing
   full refresh to clear ghosting; the others are quality refreshes of the page.
-- Annotate (in the menu) brings back the pen and the strip. In reader mode the strip's move cell is a tick
-  that ends annotating (pages don't scroll), and the open strip has no Home cell (the menu has one).
+- The menu is two bars one control high on the top and bottom edges. Top: Home and the title. Bottom: ‹, the
+  page number (opens go to page), ›; then Aa (font size, reflowable books only), the pen and the sliders
+  (display options). Each opens as a dropup above its button; a tap on the page closes the menu.
+- The progress line: a 2 px black line along the bottom edge, as long as the page is through the document.
+  On by default; the sliders dropup turns it off. Kept in the library's `.settings` (`key=value` lines,
+  `reader.progress=0|1`; a dotfile, so it isn't listed).
+- The pen in the menu starts annotating: it brings back the pen and the strip. In reader mode the strip's move
+  cell is a tick that ends annotating (pages don't scroll), and the open strip has no Home cell (the menu has one).
 - Rendering: MuPDF runs on its own thread (its context is per thread) and renders canvas-sized RGB images.
   PDF pages are fitted to the canvas and centred. EPUB is laid out at the panel's 229 dpi into canvas-sized
   pages with 1.2–1.5 cm margins, at a font size of 7–32 pt (12 by default). The pages either side are rendered
@@ -130,9 +215,14 @@ The e-ink design rules are in `AGENTS.md`.
 - Notes: `<document>.nib` next to the document (not listed in the library). Ink is stored per page in page
   points, so it stays put whatever the canvas size. Format, little-endian: `NIN\x01`, `[u8 layer count,
   u8 current layer, 0, 0]`, one flags byte per layer, `u32` last page, `f32` font size, `u32` stroke count,
-  then per stroke `u32` page, `[r, g, b, layer]`, `u32` point count and `(f32 x, f32 y, f32 radius)` points.
+  then per stroke `u32` page, `[r, g, b, layer]` (bit 7: highlighter), `u32` point count and `(f32 x, f32 y, f32 radius)` points.
   Ink is saved as for notebooks and before every page turn; the page and font size on leaving.
-- An EPUB's page breaks move with the font size, so a book with notes asks before changing it.
+- An EPUB's page breaks move with the font size, so a book with notes asks before changing it (once per opening).
+- Previews in the file browser (the notebook's `preview`, `book::thumbnail`, rendered by `previews.rs`): an EPUB's cover image (`epub.rs`
+  reads the zip and the OPF: `properties="cover-image"`, else `<meta name="cover">`, else an image named cover),
+  else its first page; a PDF's current page (from its notes). They render on a thread of their own, a batch at
+  a time; the card shows the type's icon until its preview arrives, then the lists refill once. Kept in memory
+  by path, modified time and page.
 - A document that won't open shows MuPDF's error, and the menu still works.
 
 ## Input and ink
@@ -146,7 +236,7 @@ The e-ink design rules are in `AGENTS.md`.
   so no pressed state is ever drawn. A drag over a Slint control (Flickable) goes to Slint. On the notebook
   canvas a finger is a palm and does nothing, unless the strip's move tool is on; then a drag scrolls the page.
   A notebook always opens with move off. A swipe down from the top edge opens quick actions (also over the canvas). While dragging, updates
-  use the fast waveform. When the finger lifts, one refresh settles the area: quality for lists, and a flashing
+  use the scroll waveform (mode 2). When the finger lifts, one refresh settles the area: quality for lists, and a flashing
   full refresh after the notebook page scrolled or panned, which clears the ghosting.
   The pen only ever inks, and only inside the canvas.
 - Wet ink: segments are rasterised straight into the panel in black and pushed with `MonoFast`
@@ -154,8 +244,13 @@ The e-ink design rules are in `AGENTS.md`.
   colour and their area is refreshed with a quality/colour waveform.
 - Strokes live in an ink layer composited over Slint's own buffer (`drawing.rs`), so UI repaints
   and the eraser never lose or corrupt ink.
-- Default colour is black. Brushes: ballpoint, fineliner, marker, pencil and calligraphy. Calligraphy is a
+- Default colour is black. Brushes: ballpoint, fineliner, marker, pencil, calligraphy and highlighter. Calligraphy is a
   chisel nib at 45°: its width follows the direction of travel (smoothed), not pressure.
+- The highlighter is a translucent tint, not ink: each stroke is rasterised as one coverage mask and multiplies
+  what is under it by its colour lightened to 50 % (`HIGHLIGHT_ALPHA` in `ink.rs`), so text under it stays black and
+  a stroke never darkens where it crosses itself (two strokes do). Wet, it is a black 1-in-4 stipple (a light tint
+  would be white in the 1-bit fast refresh); it dries to the tint. Because it isn't idempotent, live ink over a
+  highlight is drawn by recomposing the area from the UI shadow (`Ink::highlights_in`), not painted on top.
 - The eraser (strip cell or the pen's back end) works on the current layer. While the pen is down it only leaves
   a stippled trail (fast waveform) over what it will erase. The trail is a disc of 24 px radius at 100 %, scaled
   by the size (6–240 px). On pen-up everything under the trail is cut out, and the area gets one quality refresh
@@ -204,8 +299,8 @@ The e-ink design rules are in `AGENTS.md`.
 
 - Pressure curve: real writing pressure sits around 0.03–0.35, so strokes stay thin.
 - Notebooks have one page each.
-- Reader: MuPDF page render times on the device are unmeasured. There are no PDF/EPUB thumbnails yet, and the
-  home screen's Reader tile is still a placeholder (documents open from the file browser).
+- Reader: the home screen's Reader tile is still a placeholder (documents open from the file browser).
+  Previews aren't kept on disk, so they render again after a restart.
 - Wi-Fi join, disconnect and forget have only run against the fake; state and the network list are checked on
   the device (2026-12-10).
 - Sleep: the early wake-up (refused suspend) is diagnosed from the device journal (2026-12-10); the fix (wait for

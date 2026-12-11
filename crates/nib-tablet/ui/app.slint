@@ -5,13 +5,13 @@
 //   apps           full screen: Notebook | placeholder apps
 //   QuickPanel     dropdown from the top (status cluster, or swipe down anywhere)
 //   Sidebar        left drawer under the status bar
-//   TemplatePicker "New notebook" modal
+//   manage.slint   + and sort dropdowns, name dialog, move picker, confirm
 // Inter (SIL OFL 1.1, fonts/Inter-LICENSE.txt), embedded so the device's
 // fontconfig is never consulted.
 import "fonts/Inter-Regular.ttf";
 import "fonts/Inter-Bold.ttf";
 import "fonts/Inter-ExtraBold.ttf";
-import { Theme, Palette, Entry, FileEntry, FileType, Page, WifiNet } from "theme.slint";
+import { Theme, Palette, Entry, FileEntry, FileType, MenuItem, Page, WifiNet } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Logo } from "brand.slint";
 import { Shell, Net } from "data.slint";
@@ -22,11 +22,11 @@ import { Sidebar } from "sidebar.slint";
 import { HomePage } from "home.slint";
 import { FilesPage } from "files.slint";
 import { SettingsPage } from "settings.slint";
-import { NotebookPage, LayerRow } from "notebook.slint";
-import { TemplatePicker } from "templates.slint";
+import { NotebookApp, NotebookOverlays, NotebookUi, LayerRow } from "apps/notebook/notebook.slint";
 import { WifiJoin } from "wifi.slint";
+import { Dropdown, NameDialog, MovePicker, ConfirmDialog } from "manage.slint";
 
-export { Palette, Shell, Net, Page, Entry, FileEntry, FileType, WifiNet, LayerRow }
+export { Palette, Shell, Net, Page, Entry, FileEntry, FileType, MenuItem, WifiNet, LayerRow, NotebookUi }
 
 component PlaceholderPage inherits Rectangle {
     in property <string> title;
@@ -49,31 +49,6 @@ export component AppWindow inherits Window {
     in-out property <Page> page: Page.home;
     in-out property <bool> sidebar-open;
     in-out property <bool> quick-open;
-    in-out property <int> accent-index: 0;
-    in-out property <int> brush-index;
-    in-out property <int> size-percent: 100;
-    in-out property <bool> eraser-tool;
-    in-out property <bool> select-tool;
-    in-out property <bool> select-area;
-    // The open notebook's layers, top first, and the current one (Rust).
-    in property <[LayerRow]> layers: [{ index: 0, visible: true }];
-    in property <int> current-layer;
-    callback layer-op(string, int);
-    // A document open in the notebook (set by Rust): see notebook.slint.
-    in property <bool> reader;
-    in property <image> page-image;
-    in property <int> doc-page;
-    in property <int> doc-pages;
-    in property <bool> reflowable;
-    in property <int> font-size;
-    in property <bool> has-notes;
-    in property <string> reader-error;
-    in-out property <bool> annotate;
-    callback reader-turn(int);
-    callback reader-go-to(int);
-    callback reader-font-step(int);
-    // Fingers scroll the notebook page (off: they are palms and ignored).
-    in-out property <bool> move-tool;
     in-out property <bool> files-grid: true;
     in-out property <int> settings-section: 1;
     in property <string> backend: "unknown";
@@ -93,19 +68,23 @@ export component AppWindow inherits Window {
     callback show-folder(string);
     callback show-view(string, string);
     callback folder-up();
-    callback open-notebook(string, string);
-    /// (folder, template id)
-    callback new-notebook(string, string);
+    // Apps (src/apps/): a file opens in the app its type belongs to, a
+    // launcher tile starts its app. Rust shows the app's page.
+    callback launch-file(string, string);
+    callback launch-app(Entry);
 
     // Apps take the whole screen; shell pages have the status bar.
-    out property <bool> fullscreen: root.page == Page.notebook || root.page == Page.placeholder;
+    out property <bool> fullscreen: root.page == Page.app || root.page == Page.placeholder;
+    /// The app whose page shows while `page` is `app` (`AppDef.id`).
+    in-out property <string> app;
 
-    // Ink area in logical pixels, and whether the pen may ink it now.
+    // Ink area in logical pixels, and whether the pen may ink it now: the
+    // notebook's canvas (the one app with ink so far).
     out property <length> canvas-x: notebook.canvas-x;
     out property <length> canvas-y: notebook.canvas-y;
     out property <length> canvas-width: notebook.canvas-width;
     out property <length> canvas-height: notebook.canvas-height;
-    out property <bool> canvas-live: root.page == Page.notebook && !root.sidebar-open && !root.quick-open && !root.sleeping && !root.picker-open && !Net.join-open && !notebook.overlay-open;
+    out property <bool> canvas-live: root.page == Page.app && root.app == "notebook" && !root.sidebar-open && !root.quick-open && !root.sleeping && !NotebookUi.picker-open && !Net.join-open && !notebook.overlay-open;
     out property <length> ink-hole-x: notebook.ink-hole-x;
     out property <length> ink-hole-y: notebook.ink-hole-y;
     out property <length> ink-hole-width: notebook.ink-hole-width;
@@ -114,24 +93,30 @@ export component AppWindow inherits Window {
     out property <length> flyout-hole-y: notebook.flyout-hole-y;
     out property <length> flyout-hole-width: notebook.flyout-hole-width;
     out property <length> flyout-hole-height: notebook.flyout-hole-height;
-    // Set by Rust when a notebook is loaded or scrolled.
-    in property <string> notebook-template: "blank";
-    in property <length> notebook-scroll;
 
-    property <string> app-title;
-    property <string> app-icon;
-    property <string> app-detail;
+    /// The placeholder page, for apps not written yet.
+    in-out property <string> app-title;
+    in-out property <string> app-icon;
+    in-out property <string> app-detail;
     in-out property <string> files-title: "My files";
     // Folder shown on the files page ("" = root, or a view).
     in-out property <string> files-path;
-    in-out property <string> notebook-title: "Quick sheet";
     in property <string> home-summary;
-    in-out property <bool> picker-open;
-    property <string> picker-folder;
+    /// The open dropdown: "" | new | sort, its anchor (the button's
+    /// bottom-right corner) and, for new, the folder to make things in.
+    in-out property <string> drop;
+    property <length> drop-x;
+    property <length> drop-y;
+    property <string> drop-folder;
+    /// The confirm dialog: "" | delete (the Trash selection) | empty.
+    in-out property <string> confirm;
 
     public function open(e: Entry) {
         root.sidebar-open = false;
         root.quick-open = false;
+        if Shell.selecting {
+            Shell.end-select();
+        }
         if e.kind == "view" {
             root.show-view(e.id, e.name);
             root.page = Page.files;
@@ -142,17 +127,8 @@ export component AppWindow inherits Window {
             root.page = Page.files;
         } else if e.id == "settings" {
             root.page = Page.settings;
-        } else if e.id == "notebook" {
-            // Named notebooks (Quick sheet, pinned) live in the root folder.
-            root.open-notebook(e.name + ".ink", e.name);
-            root.notebook-title = e.name;
-            root.reset-notebook-tools();
-            root.page = Page.notebook;
         } else {
-            root.app-title = e.name;
-            root.app-icon = e.icon;
-            root.app-detail = "";
-            root.page = Page.placeholder;
+            root.launch-app(e);
         }
     }
 
@@ -160,32 +136,9 @@ export component AppWindow inherits Window {
         if f.kind == "folder" {
             root.show-folder(f.path);
             root.page = Page.files;
-        } else if f.app == "notebook" {
-            // Notebooks (edit) and documents (read): Rust tells them apart.
-            root.open-notebook(f.path, f.name);
-            root.notebook-title = f.name;
-            root.reset-notebook-tools();
-            root.page = Page.notebook;
         } else {
-            // Routed by file type (src/filetypes.rs); these apps are
-            // placeholders for now.
-            root.app-title = f.app-name + ": " + f.name;
-            root.app-icon = f.icon;
-            root.app-detail = "Opens " + f.badge + " files in " + f.mode + " mode.";
-            root.page = Page.placeholder;
+            root.launch-file(f.app, f.path);
         }
-    }
-
-    /// A notebook opens with its strip collapsed and fingers ignored.
-    function reset-notebook-tools() {
-        notebook.tools-open = false;
-        notebook.menu = "";
-        notebook.size-open = false;
-        notebook.reader-menu = false;
-        notebook.go-to-open = false;
-        notebook.font-warning = false;
-        root.annotate = false;
-        root.move-tool = false;
     }
 
     /// Settings > Wi-Fi (the quick panel's Wi-Fi tile).
@@ -194,10 +147,22 @@ export component AppWindow inherits Window {
         root.settings-section = 0;
     }
 
-    /// The + buttons: pick a template, then create in `folder`.
-    public function ask-template(folder: string) {
-        root.picker-folder = folder;
-        root.picker-open = true;
+    /// The + buttons: the new menu (folder, notebook, ...) for `folder`.
+    function new-menu(folder: string, x: length, y: length) {
+        root.drop-folder = folder;
+        root.drop-x = x;
+        root.drop-y = y;
+        root.drop = "new";
+    }
+
+    /// Something from the new menu.
+    function make(id: string) {
+        root.drop = "";
+        if id == "folder" {
+            Shell.ask-folder-name(root.drop-folder);
+        } else {
+            Shell.make(id, root.drop-folder);
+        }
     }
 
     background: Theme.paper;
@@ -228,7 +193,7 @@ export component AppWindow inherits Window {
                 grid <=> root.files-grid;
                 open(e) => { root.open(e); }
                 open-file(f) => { root.open-file(f); }
-                new-notebook => { root.ask-template(""); }
+                new-menu(x, y) => { root.new-menu("", x, y); }
             }
             if root.page == Page.files: FilesPage {
                 width: 100%;
@@ -239,7 +204,14 @@ export component AppWindow inherits Window {
                 grid <=> root.files-grid;
                 open(f) => { root.open-file(f); }
                 up => { root.folder-up(); }
-                new => { root.ask-template(root.files-path); }
+                new-menu(x, y) => { root.new-menu(root.files-path, x, y); }
+                sort-menu(x, y) => {
+                    root.drop-x = x;
+                    root.drop-y = y;
+                    root.drop = "sort";
+                }
+                delete-forever => { root.confirm = "delete"; }
+                empty-trash => { root.confirm = "empty"; }
             }
             if root.page == Page.settings: SettingsPage {
                 width: 100%;
@@ -262,39 +234,14 @@ export component AppWindow inherits Window {
         detail: root.app-detail;
         back => { root.page = Page.home; }
     }
-    // Full window and always instantiated, so the canvas geometry (which
-    // saved ink is relative to) never changes with the page.
-    notebook := NotebookPage {
+    // Apps' pages. Full window and always instantiated, so the canvas
+    // geometry (which saved ink is relative to) never changes with the page.
+    notebook := NotebookApp {
         x: 0;
         y: 0;
         width: root.width;
         height: root.height;
-        visible: root.page == Page.notebook;
-        title: root.notebook-title;
-        template: root.notebook-template;
-        scroll: root.notebook-scroll;
-        accent-index <=> root.accent-index;
-        brush-index <=> root.brush-index;
-        size-percent <=> root.size-percent;
-        eraser <=> root.eraser-tool;
-        select-tool <=> root.select-tool;
-        select-area <=> root.select-area;
-        layers: root.layers;
-        current-layer: root.current-layer;
-        layer-op(op, i) => { root.layer-op(op, i); }
-        reader: root.reader;
-        page-image: root.page-image;
-        page: root.doc-page;
-        pages: root.doc-pages;
-        reflowable: root.reflowable;
-        font-size: root.font-size;
-        has-notes: root.has-notes;
-        reader-error: root.reader-error;
-        annotate <=> root.annotate;
-        turn(d) => { root.reader-turn(d); }
-        go-to(p) => { root.reader-go-to(p); }
-        font-step(d) => { root.reader-font-step(d); }
-        move-tool <=> root.move-tool;
+        visible: root.page == Page.app && root.app == "notebook";
         exit => { root.page = Page.home; }
     }
 
@@ -341,17 +288,71 @@ export component AppWindow inherits Window {
         open(e) => { root.open(e); }
     }
 
-    if root.picker-open: TouchArea {
-        clicked => { root.picker-open = false; }
+    // Apps' own dialogs over the shell (the notebook's template picker).
+    NotebookOverlays {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        shell-open: root.quick-open || root.sidebar-open;
     }
-    if root.picker-open: TemplatePicker {
+
+    // File management (manage.slint). Dropdowns hang from their button's
+    // bottom-right corner; tapping beside one closes it.
+    if root.drop != "": TouchArea {
+        clicked => { root.drop = ""; }
+    }
+    if root.drop == "new": Dropdown {
+        x: root.drop-x - self.width;
+        y: root.drop-y + 4px;
+        items: Shell.new-kinds;
+        picked(id) => { root.make(id); }
+    }
+    if root.drop == "sort": Dropdown {
+        x: root.drop-x - self.width;
+        y: root.drop-y + 4px;
+        items: [
+            { id: "name", label: "Name", icon: "sort-name", checked: Shell.sort-by == "name" },
+            { id: "edited", label: "Last edited", icon: "clock", checked: Shell.sort-by == "edited" },
+        ];
+        picked(id) => {
+            root.drop = "";
+            Shell.set-sort(id);
+        }
+    }
+    if Shell.name-mode != "": TouchArea { }
+    if Shell.name-mode != "": NameDialog {
+        x: 12px;
+        y: Theme.status-height + 12px;
+        available-width: parent.width - 24px - Theme.shadow;
+    }
+    if Shell.move-open: TouchArea { }
+    if Shell.move-open: MovePicker {
+        x: 12px;
+        y: Theme.status-height + 12px;
+        available-width: parent.width - 24px - Theme.shadow;
+        available-height: parent.height - Theme.status-height - 24px - Theme.shadow;
+    }
+    if root.confirm != "": TouchArea {
+        clicked => { root.confirm = ""; }
+    }
+    if root.confirm != "": ConfirmDialog {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        picked(t) => {
-            root.picker-open = false;
-            root.new-notebook(root.picker-folder, t);
+        title: root.confirm == "empty" ? "Empty the Trash?" : "Delete for good?";
+        text: root.confirm == "empty"
+            ? "Everything in the Trash is deleted. This can't be undone."
+            : (Shell.selected-count == 1 ? "The item is" : Shell.selected-count + " items are") + " deleted. This can't be undone.";
+        action: root.confirm == "empty" ? "Empty trash" : "Delete";
+        confirm => {
+            if root.confirm == "empty" {
+                Shell.empty-trash();
+            } else {
+                Shell.delete-selected();
+            }
+            root.confirm = "";
         }
-        cancel => { root.picker-open = false; }
+        cancel => { root.confirm = ""; }
     }
 
     // Wi-Fi password: near the top, so the keyboard fits below the field.

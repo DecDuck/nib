@@ -32,6 +32,17 @@ pub const QUILL_MODE_COLOR5: c_int = 5;
 /// `QImage::Format_RGB32`: the only format quill accepts. Bytes are `B,G,R,0xFF`.
 pub const QIMAGE_FORMAT_RGB32: c_int = 4;
 
+/// One rectangle of [`quill_swap_regions`] and the screen mode it gets.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct quill_rect_mode {
+    pub x: c_int,
+    pub y: c_int,
+    pub w: c_int,
+    pub h: c_int,
+    pub mode: c_int,
+}
+
 unsafe extern "C" {
     /// Initialise quill. Returns 0 on success, a non-zero error code otherwise.
     /// Idempotent; a failed init is sticky and returns the same error again.
@@ -69,6 +80,13 @@ unsafe extern "C" {
     pub fn quill_swap_color(x: c_int, y: c_int, w: c_int, h: c_int) -> c_ulong;
     /// Colour, mode 4, full refresh: cleanup / full reveal.
     pub fn quill_swap_color_full(x: c_int, y: c_int, w: c_int, h: c_int) -> c_ulong;
+
+    /// 1 if [`quill_swap_regions`] can be used on this firmware (nib's
+    /// `quill-patches/0002`), else 0.
+    pub fn quill_region_swap_available() -> c_int;
+    /// One update for `count` rectangles, each with its own screen mode.
+    /// Returns 0 if nothing was swapped.
+    pub fn quill_swap_regions(rects: *const quill_rect_mode, count: c_int, full_refresh: c_int) -> c_ulong;
 
     /// Pump the Qt event loop quill keeps alive for the vendor engine.
     pub fn quill_process_events();

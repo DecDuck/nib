@@ -10,6 +10,8 @@ use slint::platform::software_renderer::MinimalSoftwareWindow;
 use crate::display::{Display, InputEvent};
 use crate::pixel::Bgrx;
 use crate::refresh::{DirtyRect, Refresh};
+use crate::app::NotebookUi;
+use crate::apps::notebook::ink_color;
 use crate::{app, event_loop, platform};
 
 const PANEL: (u32, u32) = (1620, 2160);
@@ -90,7 +92,8 @@ fn ui_frames_and_pen_ink() {
 
     // No inking on the home page; the notebook page enables the canvas.
     assert!(host.canvas().is_empty(), "canvas is only live on the notebook page");
-    host.ui.set_page(app::Page::Notebook);
+    host.ui.set_app("notebook".into());
+    host.ui.set_page(app::Page::App);
     run(d, &window, &host, vec![vec![]]);
 
     // A pen stroke across the canvas is pushed with the fast waveform.
@@ -104,7 +107,7 @@ fn ui_frames_and_pen_ink() {
     ]);
     assert!(strokes.iter().any(|&(r, f)| f == Refresh::Fast && r.contains(cx + 100.0, cy)));
     let inked = d.pixels[cy as usize * PANEL.0 as usize + cx as usize + 100];
-    assert_eq!(inked, host.ink_color(), "wet ink is drawn in the selected colour");
+    assert_eq!(inked, ink_color(&host.ui), "wet ink is drawn in the selected colour");
 
     // The pen never inks over the notebook's tool button (the "ink hole").
     let hole = host.ink_hole();
@@ -143,7 +146,7 @@ fn ui_frames_and_pen_ink() {
 
     // Notebooks persist: draw in "Quick sheet", quit (which saves), and it
     // shows up in the library and reloads with its ink.
-    let quick = app::Entry { id: "notebook".into(), name: "Quick sheet".into(), icon: "notebook".into(), kind: "page".into() };
+    let quick = app::Entry { id: "notebook".into(), name: "Quick sheet".into(), icon: "notebook".into(), kind: "app".into() };
     host.ui.invoke_open(quick.clone());
     let (px, py) = (cx + 50.0, cy + 500.0);
     run(d, &window, &host, vec![
@@ -163,7 +166,7 @@ fn ui_frames_and_pen_ink() {
     assert_eq!(at(d), Bgrx::WHITE, "home page hides the ink");
     host.ui.invoke_open(quick);
     run(d, &window, &host, vec![vec![], vec![]]);
-    assert_eq!(at(d), host.ink_color(), "reopened notebook shows its saved ink");
+    assert_eq!(at(d), ink_color(&host.ui), "reopened notebook shows its saved ink");
 
     // A finger dragged on the page is a palm while the move tool is off: the
     // page stays put and nothing is redrawn.
@@ -176,18 +179,19 @@ fn ui_frames_and_pen_ink() {
         drag.push(vec![]);
         drag
     };
-    assert!(!host.ui.get_move_tool(), "a notebook opens with the move tool off");
+    let nb = NotebookUi::get(&host.ui);
+    assert!(!nb.get_move_tool(), "a notebook opens with the move tool off");
     let palm = run(d, &window, &host, drag());
     assert!(palm.is_empty(), "palm drags do nothing: {palm:?}");
-    assert_eq!(host.ui.get_notebook_scroll(), 0.0);
+    assert_eq!(nb.get_scroll(), 0.0);
 
     // With the move tool on, it scrolls: fast frames while the finger moves,
     // then one flashing refresh that clears their ghosting.
-    host.ui.set_move_tool(true);
+    nb.set_move_tool(true);
     run(d, &window, &host, vec![vec![]]);
     let scrolled = run(d, &window, &host, drag());
-    assert!(host.ui.get_notebook_scroll() > 0.0, "the page scrolled");
-    assert!(scrolled.iter().any(|&(_, f)| f == Refresh::Fast), "the drag itself is fast");
+    assert!(nb.get_scroll() > 0.0, "the page scrolled");
+    assert!(scrolled.iter().any(|&(_, f)| f == Refresh::Scroll), "the drag itself is fast");
     assert_eq!(scrolled.iter().filter(|&&(_, f)| f == Refresh::Full).count(), 1, "settled once, with a flash: {scrolled:?}");
     assert_eq!(scrolled.last().map(|u| u.1), Some(Refresh::Full));
 
@@ -198,13 +202,13 @@ fn ui_frames_and_pen_ink() {
     // New notebook: the picker's middle tile (Ruled) sits at the centre of
     // the screen; tapping it creates and opens a ruled notebook.
     host.ui.set_page(app::Page::Home);
-    host.ui.invoke_ask_template("".into());
+    app::Shell::get(&host.ui).invoke_make("notebook".into(), "".into());
     run(d, &window, &host, vec![vec![]]);
     let (mx, my) = (PANEL.0 as f32 / 2.0, PANEL.1 as f32 / 2.0);
     run(d, &window, &host, vec![vec![InputEvent::PointerDown { x: mx, y: my }], vec![InputEvent::PointerUp { x: mx, y: my }], vec![]]);
-    assert!(!host.ui.get_picker_open(), "picking a template closes the picker");
-    assert_eq!(host.ui.get_page(), app::Page::Notebook);
-    assert_eq!(host.ui.get_notebook_template(), "ruled");
+    assert!(!nb.get_picker_open(), "picking a template closes the picker");
+    assert_eq!((host.ui.get_page(), host.ui.get_app().as_str()), (app::Page::App, "notebook"));
+    assert_eq!(nb.get_template(), "ruled");
     host.library.refresh(&host.ui);
     let home: Vec<app::FileEntry> = app::Shell::get(&host.ui).get_home_files().iter().collect();
     assert!(home.iter().any(|f| f.name == "Notebook 1"), "the new notebook is listed");
@@ -214,25 +218,34 @@ fn ui_frames_and_pen_ink() {
 /// the screenshots.
 fn demo_library() -> crate::store::Library {
     use crate::ink::{Pt, StrokeData};
-    use crate::store::{Notebook, Template};
+    use crate::apps::notebook::{Notebook, Template};
     let lib = crate::store::tests::temp_library("demo");
     let nb = |template, strokes: Vec<StrokeData>| Notebook::new(template, strokes);
     let wave = |color: Bgrx, y: f32, amp: f32| StrokeData {
         color,
         pts: (0..80).map(|i| Pt { x: 80.0 + i as f32 * 16.0, y: y + amp * (i as f32 / 8.0).sin(), r: 4.0 }).collect(),
         layer: 0,
+        highlight: false,
     };
+    // A straight highlighter pass from x0 to x1.
+    let highlight = |color: Bgrx, y: f32, x0: f32, x1: f32| StrokeData {
+        color,
+        pts: vec![Pt { x: x0, y, r: 22.0 }, Pt { x: x1, y: y + 4.0, r: 22.0 }],
+        layer: 0,
+        highlight: true,
+    };
+    let yellow = Bgrx::new(0xff, 0xd6, 0x00);
     let red = Bgrx::new(0xd3, 0x2f, 0x2f);
     let blue = Bgrx::new(0x19, 0x76, 0xd2);
     let black = Bgrx::new(0, 0, 0);
-    lib.save("Work/Standup.ink", &nb(Template::Ruled, vec![wave(black, 200.0, 30.0)])).unwrap();
-    lib.save("Personal/Journal.ink", &nb(Template::Ruled, vec![])).unwrap();
-    let daily = vec![wave(black, 200.0, 40.0), wave(black, 400.0, 20.0), wave(red, 600.0, 60.0)];
-    lib.save("Daily notes.ink", &nb(Template::Ruled, daily)).unwrap();
-    lib.save("Sketches.ink", &nb(Template::Infinite, vec![wave(blue, 300.0, 120.0), wave(red, 700.0, 90.0)])).unwrap();
-    let meeting = vec![wave(black, 150.0, 10.0), wave(black, 250.0, 10.0), wave(black, 350.0, 10.0)];
-    lib.save("Meeting 9 Dec.ink", &nb(Template::Blank, meeting)).unwrap();
-    lib.save("Ideas.ink", &nb(Template::Blank, vec![])).unwrap();
+    lib.save_notebook("Work/Standup.ink", &nb(Template::Ruled, vec![wave(black, 200.0, 30.0)])).unwrap();
+    lib.save_notebook("Personal/Journal.ink", &nb(Template::Ruled, vec![])).unwrap();
+    let daily = vec![wave(black, 200.0, 40.0), wave(black, 400.0, 20.0), highlight(yellow, 400.0, 200.0, 900.0), wave(red, 600.0, 60.0)];
+    lib.save_notebook("Daily notes.ink", &nb(Template::Ruled, daily)).unwrap();
+    lib.save_notebook("Sketches.ink", &nb(Template::Infinite, vec![wave(blue, 300.0, 120.0), wave(red, 700.0, 90.0)])).unwrap();
+    let meeting = vec![wave(black, 150.0, 10.0), wave(black, 250.0, 10.0), highlight(yellow, 250.0, 100.0, 700.0), wave(black, 350.0, 10.0)];
+    lib.save_notebook("Meeting 9 Dec.ink", &nb(Template::Blank, meeting)).unwrap();
+    lib.save_notebook("Ideas.ink", &nb(Template::Blank, vec![])).unwrap();
     let root = std::env::temp_dir().join(format!("nib-test-demo-{}", std::process::id()));
     let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata");
     std::fs::copy(testdata.join("sample.pdf"), root.join("Paper Pro manual.pdf")).unwrap();
@@ -265,6 +278,16 @@ fn screenshots() {
         run(&mut d, &window, &host, if script.is_empty() { vec![vec![]] } else { script });
         save_png(&dir.join(format!("{name}.png")), &d.pixels);
     };
+    // Document previews render on their own thread.
+    host.library.finish_thumbs(ui);
+    #[cfg(feature = "reader")]
+    {
+        let home: Vec<app::FileEntry> = app::Shell::get(ui).get_home_files().iter().collect();
+        let thumb = |name: &str| home.iter().find(|f| f.name == name).map(|f| f.thumb.size().width);
+        assert_eq!(thumb("The Rust Book"), Some(crate::previews::SIZE.0), "the EPUB's cover");
+        assert_eq!(thumb("Paper Pro manual"), Some(crate::previews::SIZE.0), "the PDF's page");
+        assert_eq!(thumb("Broken"), Some(0), "no preview: the icon");
+    }
     shot("01-home", vec![]);
     ui.set_quick_open(true);
     shot("02-quick", vec![]);
@@ -281,6 +304,7 @@ fn screenshots() {
     ui.invoke_open(app::Entry { id: "files".into(), name: "My files".into(), icon: "folder".into(), kind: "page".into() });
     shot("04-files-list", vec![]);
     ui.set_files_grid(true);
+    shot("04b-files-grid", vec![]);
     ui.set_page(Page::Settings);
     shot("05-settings", vec![]);
     ui.set_settings_section(0);
@@ -294,7 +318,8 @@ fn screenshots() {
     net.set_join_open(false);
     ui.set_settings_section(6);
     shot("06c-file-types", vec![]);
-    let notebook = |name: &str| app::Entry { id: "notebook".into(), name: name.into(), icon: "notebook".into(), kind: "page".into() };
+    let notebook = |name: &str| app::Entry { id: "notebook".into(), name: name.into(), icon: "notebook".into(), kind: "app".into() };
+    let nb = NotebookUi::get(ui);
     ui.invoke_open(notebook("Daily notes"));
     shot("07-notebook", vec![vec![], vec![]]);
     let c = host.canvas();
@@ -307,7 +332,7 @@ fn screenshots() {
     stroke.push(vec![InputEvent::PenUp]);
     shot("07-notebook", stroke);
     // Calligraphy: a loop, thin and broad by direction.
-    ui.set_brush_index(4);
+    nb.set_brush_index(4);
     let (x, y) = ((c.x + 800) as f32, (c.y + 1500) as f32);
     let mut nib = vec![vec![InputEvent::PenDown { x: x + 160.0, y, pressure: 0.5, eraser: false }]];
     for i in 1..=80 {
@@ -316,8 +341,8 @@ fn screenshots() {
     }
     nib.push(vec![InputEvent::PenUp]);
     shot("07b-calligraphy", nib);
-    ui.set_brush_index(2);
-    ui.set_accent_index(5);
+    nb.set_brush_index(2);
+    nb.set_accent_index(5);
     ui.invoke_open(notebook("Daily notes"));
     // Strip cells (52 logical px). Collapsed: 0 tool (opens it), 1 move,
     // 2 layer (opens it on the layer flyout). Open: 0 collapse, 1 move,
@@ -336,7 +361,7 @@ fn screenshots() {
     // Close the flyout, turn on move and the eraser, collapse.
     shot("10e-notebook-move-eraser", [tap_cell(4.0), tap_cell(1.0), tap_cell(6.0)].concat());
     shot("10f-notebook-collapsed-move", tap_cell(0.0));
-    ui.set_move_tool(false);
+    nb.set_move_tool(false);
 
     // Eraser: a stippled trail while the pen is down, cut on pen-up.
     let pen = |pts: &[(f32, f32)], up: bool| {
@@ -352,38 +377,38 @@ fn screenshots() {
     let across: Vec<(f32, f32)> = (0..=20).map(|i| (300.0 + i as f32 * 35.0, 360.0 + i as f32 * 4.0)).collect();
     shot("14-eraser-trail", pen(&across, false));
     shot("14b-erased", vec![vec![InputEvent::PenUp], vec![]]);
-    ui.set_eraser_tool(false);
+    nb.set_eraser(false);
 
     // Select area: cut out the middle of the red wave and move it down.
-    ui.set_select_tool(true);
-    ui.set_select_area(true);
+    nb.set_select_tool(true);
+    nb.set_select_area(true);
     let lasso = [(500.0, 500.0), (1100.0, 500.0), (1100.0, 720.0), (500.0, 720.0), (500.0, 505.0)];
     shot("15-select-area", pen(&lasso, true));
     shot("15b-select-moved", pen(&[(800.0, 600.0), (800.0, 700.0), (800.0, 800.0), (820.0, 900.0)], true));
     // Select strokes: the whole top wave.
-    ui.set_select_area(false);
+    nb.set_select_area(false);
     let lasso = [(40.0, 120.0), (1400.0, 120.0), (1400.0, 300.0), (40.0, 300.0), (40.0, 125.0)];
     shot("15c-select-strokes", pen(&lasso, true));
-    ui.set_select_tool(false);
+    nb.set_select_tool(false);
 
     // Layers: the collapsed layer cell opens the layer flyout, and the strip
     // stays collapsed.
     shot("16-layers", tap_cell(2.0));
     assert_eq!(host.ink_hole().h, strip.h, "strip still collapsed");
     assert!(!host.ink_holes()[1].is_empty(), "layer flyout open");
-    ui.invoke_layer_op("add".into(), 0);
-    ui.invoke_layer_op("add".into(), 0);
+    nb.invoke_layer_op("add".into(), 0);
+    nb.invoke_layer_op("add".into(), 0);
     let wave: Vec<(f32, f32)> = (0..=30).map(|i| (200.0 + i as f32 * 30.0, 1100.0 + 60.0 * (i as f32 / 3.0).sin())).collect();
     shot("16b-layers-added", pen(&wave, true));
-    assert_eq!((ui.get_layers().row_count(), ui.get_current_layer()), (3, 2));
-    ui.invoke_layer_op("toggle".into(), 0);
+    assert_eq!((nb.get_layers().row_count(), nb.get_current_layer()), (3, 2));
+    nb.invoke_layer_op("toggle".into(), 0);
     shot("16c-layer-hidden", vec![vec![], vec![]]);
-    assert!(!ui.get_layers().row_data(2).unwrap().visible, "bottom layer (last row) hidden");
-    ui.invoke_layer_op("toggle".into(), 0);
+    assert!(!nb.get_layers().row_data(2).unwrap().visible, "bottom layer (last row) hidden");
+    nb.invoke_layer_op("toggle".into(), 0);
     // Picking a layer (the middle row of three) closes the flyout.
     let row_y = (12.0 + 2.0 * 52.0 + 6.0 + 48.0 * 1.5) * crate::platform::SCALE_FACTOR;
     shot("16d-layer-picked", tap(strip.x as f32 - 200.0, row_y));
-    assert_eq!(ui.get_current_layer(), 1, "picked Layer 2");
+    assert_eq!(nb.get_current_layer(), 1, "picked Layer 2");
     assert!(host.ink_holes()[1].is_empty(), "picking closed the flyout");
 
     // Size dialog: from the size flyout's last button, beside the strip.
@@ -401,7 +426,8 @@ fn screenshots() {
             let f = app::FileEntry {
                 name: name.rsplit_once('.').unwrap().0.into(),
                 path: name.into(),
-                kind: "document".into(),
+                kind: "file".into(),
+                card: "page".into(),
                 app: "notebook".into(),
                 mode: "read".into(),
                 ..Default::default()
@@ -411,11 +437,11 @@ fn screenshots() {
         let (w, h) = (PANEL.0 as f32, PANEL.1 as f32);
         open_doc("Paper Pro manual.pdf");
         shot("18-reader-pdf", vec![vec![], vec![]]);
-        assert!(ui.get_reader() && ui.get_doc_pages() == 5 && ui.get_doc_page() == 0);
+        assert!(nb.get_reader() && nb.get_pages() == 5 && nb.get_page() == 0);
         assert!(host.ink_hole().is_empty(), "no strip while reading");
         // The right third turns on; a swipe right turns back.
         shot("18b-reader-turned", tap(w - 100.0, h / 2.0));
-        assert_eq!(ui.get_doc_page(), 1);
+        assert_eq!(nb.get_page(), 1);
         let swipe = vec![
             vec![InputEvent::PointerDown { x: 300.0, y: 1200.0 }],
             vec![InputEvent::PointerMove { x: 500.0, y: 1210.0 }],
@@ -424,7 +450,7 @@ fn screenshots() {
             vec![],
         ];
         shot("18b2-reader-swiped-back", swipe);
-        assert_eq!(ui.get_doc_page(), 0, "swiped back");
+        assert_eq!(nb.get_page(), 0, "swiped back");
         // The pen does nothing while reading.
         let scribble = |y: f32| {
             let mut s = vec![vec![], vec![InputEvent::PenDown { x: 300.0, y, pressure: 0.5, eraser: false }]];
@@ -437,12 +463,25 @@ fn screenshots() {
         // The middle opens the menu; Annotate in it brings the pen and strip.
         shot("18c-reader-menu", tap(w / 2.0, h / 2.0));
         assert!(host.canvas().is_empty(), "no ink under the menu");
-        // (Annotate as its toggle sets it; a tap on the page closes the menu.)
-        ui.set_annotate(true);
-        shot("18d-reader-annotate", [tap(w / 2.0, h / 2.0), scribble(1200.0)].concat());
-        assert!(!host.ink_hole().is_empty(), "strip while annotating");
+        // Bottom bar (logical px): ‹ 0–44, page number 44–174, › 174–218;
+        // Aa, pen and sliders are the last three 44 px cells.
+        let bar_y = h - 2.0 * 22.0;
+        let cell = |from_right: f32| w - 2.0 * 44.0 * from_right + 44.0;
+        shot("18c2-reader-goto", tap(2.0 * 109.0, bar_y));
+        assert_eq!(nb.get_page(), 0);
+        shot("18c3-reader-options", tap(cell(1.0), bar_y));
+        // The toggle: right end of the 300 px dropup, over the bar.
+        let toggle = (2.0 * (810.0 - 14.0 - 10.0 - 26.0), 2.0 * (1080.0 - 46.0 - 4.0 - 5.0 - 35.0));
+        shot("18c4-reader-progress-off", tap(toggle.0, toggle.1));
+        assert!(!nb.get_reader_progress());
+        assert_eq!(host.library.library().setting("reader.progress").as_deref(), Some("0"), "saved");
+        shot("18c5-reader-progress-on", tap(toggle.0, toggle.1));
+        assert!(nb.get_reader_progress());
+        // The pen starts annotating and closes the menu.
+        shot("18d-reader-annotate", [tap(cell(2.0), bar_y), scribble(1200.0)].concat());
+        assert!(nb.get_annotate() && !host.ink_hole().is_empty(), "strip while annotating");
         // Notes stay with their page.
-        ui.set_annotate(false);
+        nb.set_annotate(false);
         shot("18e-reader-notes-next-page", tap(w - 100.0, h / 2.0));
         shot("18f-reader-notes-back", tap(100.0, h / 2.0));
         let notes = host.library.library().load_notes("Paper Pro manual.pdf");
@@ -450,20 +489,25 @@ fn screenshots() {
 
         open_doc("The Rust Book.epub");
         shot("19-reader-epub", vec![vec![], vec![]]);
-        assert!(ui.get_reflowable());
+        assert!(nb.get_reflowable());
         shot("19b-reader-epub-menu", tap(w / 2.0, h / 2.0));
+        shot("19b2-reader-font", tap(cell(3.0), bar_y));
+        // + is the font dropup's last button.
+        let plus = (2.0 * (810.0 - 14.0 - 6.0 - 22.0), 2.0 * (1080.0 - 46.0 - 4.0 - 5.0 - 28.0));
+        shot("19b3-reader-font-up", tap(plus.0, plus.1));
+        assert_eq!(nb.get_font_size(), 13);
         open_doc("Broken.pdf");
         shot("19c-reader-error", vec![vec![], vec![]]);
-        assert!(!ui.get_reader_error().is_empty());
+        assert!(!nb.get_reader_error().is_empty());
     }
-    ui.set_eraser_tool(false);
-    ui.set_move_tool(false);
+    nb.set_eraser(false);
+    nb.set_move_tool(false);
     ui.set_quick_open(true);
     shot("11-quick-in-app", vec![]);
     ui.set_quick_open(false);
     // An infinite page, dragged up by a finger on the canvas (move tool on).
     ui.invoke_open(notebook("Sketches"));
-    ui.set_move_tool(true);
+    nb.set_move_tool(true);
     let mut drag = vec![vec![], vec![InputEvent::PointerDown { x: 800.0, y: 1600.0 }]];
     for i in 1..=10 {
         drag.push(vec![InputEvent::PointerMove { x: 800.0, y: 1600.0 - i as f32 * 40.0 }]);
@@ -478,11 +522,83 @@ fn screenshots() {
     pan.push(vec![InputEvent::PointerUp { x: 900.0, y: 1500.0 }]);
     shot("12b-notebook-panned", pan);
     ui.set_page(Page::Home);
-    ui.invoke_ask_template("".into());
+    app::Shell::get(ui).invoke_make("notebook".into(), "".into());
     shot("13-new-notebook", vec![]);
-    ui.set_picker_open(false);
+    nb.set_picker_open(false);
     ui.invoke_open(app::Entry { id: "reader".into(), name: "Reader".into(), icon: "book".into(), kind: "app".into() });
     shot("08-placeholder", vec![]);
+    // File management: every step is a tap (logical px x 2 = panel px).
+    let shell = app::Shell::get(ui);
+    let lib = host.library.library();
+    let files_page = || app::Entry { id: "files".into(), name: "My files".into(), icon: "folder".into(), kind: "page".into() };
+    ui.set_page(Page::Home);
+    // Home's + (the header's last button), then Folder, the menu's first row.
+    shot("20-new-menu", tap(2.0 * 772.0, 2.0 * 92.0));
+    assert_eq!(ui.get_drop(), "new");
+    shot("20b-new-folder", tap(2.0 * 674.0, 2.0 * 146.0));
+    assert_eq!(shell.get_name_mode(), "folder");
+    for k in ["P", "r", "o", "j", "e", "c", "t", "s"] {
+        shell.invoke_name_key(k.into());
+    }
+    shot("20c-new-folder-typed", vec![]);
+    shell.invoke_name_done();
+    assert_eq!(shell.get_name_mode(), "");
+    assert!(lib.resolve("Projects").unwrap().is_dir());
+
+    // Pick two notebooks and move them into it. The action bar is the
+    // bottom 46 px: Rename, Move, Delete in thirds.
+    ui.invoke_open(files_page());
+    shell.set_selecting(true);
+    shell.invoke_toggle_select("Ideas.ink".into());
+    shell.invoke_toggle_select("Sketches.ink".into());
+    shot("21-select", vec![]);
+    assert_eq!(shell.get_selected_count(), 2);
+    let bar = |third: f32| (2.0 * (135.0 + 270.0 * third), 2.0 * (1080.0 - 22.0));
+    let (mx, my) = bar(1.0);
+    shot("21b-move", tap(mx, my));
+    assert!(shell.get_move_open());
+    shell.invoke_move_browse("Projects".into());
+    shot("21c-move-into", vec![]);
+    shell.invoke_move_here();
+    assert!(!shell.get_move_open() && !shell.get_selecting());
+    assert!(lib.resolve("Projects/Ideas.ink").unwrap().exists() && !lib.resolve("Ideas.ink").unwrap().exists());
+
+    // Rename a PDF: its notes go with it.
+    shell.set_selecting(true);
+    shell.invoke_toggle_select("Paper Pro manual.pdf".into());
+    let (rx, ry) = bar(0.0);
+    shot("21d-rename", tap(rx, ry));
+    assert_eq!(shell.get_name_text(), "Paper Pro manual");
+    for _ in 0.." manual".len() {
+        shell.invoke_name_key("back".into());
+    }
+    shell.invoke_name_done();
+    assert!(lib.resolve("Paper Pro.pdf").unwrap().exists());
+    assert!(lib.resolve("Paper Pro.pdf.nib").unwrap().exists(), "notes follow");
+
+    // Delete goes to the Trash, which restores.
+    shell.set_selecting(true);
+    shell.invoke_toggle_select("Broken.pdf".into());
+    let (dx, dy) = bar(2.0);
+    shot("21e-deleted", tap(dx, dy));
+    assert!(!lib.resolve("Broken.pdf").unwrap().exists());
+    ui.invoke_open(app::Entry { id: "trash".into(), name: "Trash".into(), icon: "trash".into(), kind: "view".into() });
+    shot("22-trash", vec![]);
+    assert_eq!(shell.get_view(), "trash");
+    let trashed = slint::Model::row_data(&shell.get_files(), 0).unwrap();
+    shell.invoke_toggle_select(trashed.path);
+    shot("22b-trash-picked", vec![]);
+    shell.invoke_restore_selected();
+    assert!(lib.resolve("Broken.pdf").unwrap().exists(), "restored");
+
+    // Sort: the files header's first button, then Last edited.
+    ui.invoke_open(files_page());
+    shot("23-sort", tap(2.0 * 616.0, 2.0 * 92.0));
+    assert_eq!(ui.get_drop(), "sort");
+    shot("23b-sorted", tap(2.0 * 518.0, 2.0 * 194.0));
+    assert_eq!(shell.get_sort_by(), "edited");
+    assert_eq!(lib.setting("files.sort").as_deref(), Some("edited"));
+
     ui.set_page(Page::Home);
     ui.set_sleeping(true);
     shot("09-sleep", vec![]);

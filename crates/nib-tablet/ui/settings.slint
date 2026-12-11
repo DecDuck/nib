@@ -124,7 +124,7 @@ export component SettingsPage inherits Rectangle {
                 Row { title: "Health"; Value { text: "Good"; } }
             }
 
-            // Which app opens each file type (src/filetypes.rs).
+            // Which app opens each file type (src/apps/).
             if root.section == 6: VerticalLayout {
                 for t in Shell.file-types: Row {
                     title: "." + t.ext + "  " + t.label;

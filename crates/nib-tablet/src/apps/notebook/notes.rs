@@ -1,13 +1,12 @@
 //! Notes on a document (PDF, EPUB): ink per page, the layer table, and where
-//! the reader was. Kept next to the document as `<file>.nib` (e.g.
-//! `Book.pdf.nib`), so they move with it; the library doesn't list `.nib`
-//! files.
+//! the reader was. Kept in the document's sidecar, `<file>.nib` (e.g.
+//! `Book.pdf.nib`, see `store::sidecar`), so they move with it.
 //!
 //! Little-endian binary: `b"NIN\x01"`, `[u8 layer count, u8 current layer,
 //! 0, 0]`, one flags byte per layer (bit 0 = visible, bottom layer first),
 //! `u32` page last read, `f32` font size in points (0 = the default; only
 //! reflowable documents use it), `u32` stroke count, then per stroke `u32`
-//! page, `[r, g, b, layer]`, `u32` point count and that many
+//! page, `[r, g, b, layer]` (bit 7 of `layer`: a highlighter stroke), `u32` point count and that many
 //! `(f32 x, f32 y, f32 radius)` in page points (1/72 in) from the page's
 //! top-left corner, so notes stay put whatever size the page is drawn at.
 
@@ -20,7 +19,6 @@ use crate::pixel::Bgrx;
 use crate::store::Library;
 
 const MAGIC: &[u8; 4] = b"NIN\x01";
-pub const NOTES_EXT: &str = "nib";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notes {
@@ -59,9 +57,9 @@ impl Notes {
     }
 }
 
-/// The notes file for library path `doc`.
-pub fn notes_path(doc: &str) -> String {
-    format!("{doc}.{NOTES_EXT}")
+/// The notes on library path `doc` live in its sidecar.
+fn notes_path(doc: &str) -> String {
+    crate::store::sidecar(doc)
 }
 
 impl Library {
@@ -76,6 +74,20 @@ impl Library {
                 Notes::default()
             }
         }
+    }
+
+    /// The page the document was last open at (0 if it has no notes). Reads
+    /// only the head of the notes file.
+    pub fn notes_page(&self, doc: &str) -> usize {
+        use std::io::Read as _;
+        let mut head = [0u8; 8 + MAX_LAYERS + 4];
+        let Ok(mut f) = self.resolve(&notes_path(doc)).and_then(fs::File::open) else { return 0 };
+        let n = f.read(&mut head).unwrap_or(0);
+        let layers = head[4] as usize;
+        if n < 8 + layers + 4 || &head[..4] != MAGIC {
+            return 0;
+        }
+        u32::from_le_bytes(head[8 + layers..12 + layers].try_into().unwrap()) as usize
     }
 
     pub fn save_notes(&self, doc: &str, notes: &Notes) -> io::Result<()> {
@@ -97,7 +109,7 @@ pub fn encode(notes: &Notes) -> Vec<u8> {
     for (&page, strokes) in &notes.pages {
         for s in strokes {
             out.extend_from_slice(&(page as u32).to_le_bytes());
-            out.extend_from_slice(&[s.color.r, s.color.g, s.color.b, s.layer]);
+            out.extend_from_slice(&[s.color.r, s.color.g, s.color.b, s.layer_byte()]);
             out.extend_from_slice(&(s.pts.len() as u32).to_le_bytes());
             for p in &s.pts {
                 for v in [p.x, p.y, p.r] {
@@ -140,7 +152,8 @@ pub fn decode(bytes: &[u8]) -> io::Result<Notes> {
         let n = u32_at(take(4)?) as usize;
         let raw = take(n.checked_mul(12).ok_or_else(bad)?)?;
         let pts = raw.as_chunks::<12>().0.iter().map(|p| Pt { x: f32_at(&p[0..4]), y: f32_at(&p[4..8]), r: f32_at(&p[8..12]) }).collect();
-        let stroke = StrokeData { color: Bgrx::new(c[0], c[1], c[2]), pts, layer: c[3].min(top) };
+        let (layer, highlight) = StrokeData::from_layer_byte(c[3]);
+        let stroke = StrokeData { color: Bgrx::new(c[0], c[1], c[2]), pts, layer: layer.min(top), highlight };
         notes.pages.entry(page).or_default().push(stroke);
     }
     Ok(notes)
@@ -152,7 +165,7 @@ mod tests {
     use crate::store::tests::temp_library;
 
     fn stroke(layer: u8) -> StrokeData {
-        StrokeData { color: Bgrx::new(1, 2, 3), pts: vec![Pt { x: 10.5, y: 20.0, r: 0.8 }, Pt { x: 11.0, y: 21.0, r: 0.9 }], layer }
+        StrokeData { color: Bgrx::new(1, 2, 3), pts: vec![Pt { x: 10.5, y: 20.0, r: 0.8 }, Pt { x: 11.0, y: 21.0, r: 0.9 }], layer, highlight: layer == 1 }
     }
 
     #[test]

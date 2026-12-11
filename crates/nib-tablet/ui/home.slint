@@ -36,7 +36,8 @@ export component HomePage inherits Rectangle {
     in-out property <bool> grid;
     callback open(Entry);
     callback open-file(FileEntry);
-    callback new-notebook();
+    /// The + button: open the new menu under (x, y), its bottom-right corner.
+    callback new-menu(length, length);
 
     VerticalLayout {
         padding: Theme.pad;
@@ -56,7 +57,7 @@ export component HomePage inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: "plus";
-                    clicked => { root.new-notebook(); }
+                    clicked => { root.new-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height); }
                 }
             }
         }
@@ -80,16 +81,20 @@ export component HomePage inherits Rectangle {
         }
 
         Rectangle { height: 4px; vertical-stretch: 0; }
+        // One row, one centre line: the section header is as tall as the
+        // button, and the button's glyph ends where "All apps" above does.
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 4px;
+            height: Theme.control;
             vertical-stretch: 0;
+            padding-right: -(Theme.control - 24px) / 2;
             SectionHeader {
+                height: Theme.control;
                 text: "MY FILES";
                 action: "See all";
                 horizontal-stretch: 1;
                 action-clicked => { root.open({ id: "files", name: "My files", icon: "folder", kind: "page" }); }
             }
-            Rectangle { width: 8px; }
             ViewSwitch { grid <=> root.grid; }
         }
         FileBrowser {
