@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into sync_blobs (user_id, hash, size, data) values ($1, $2, $3, $4)\n         on conflict (user_id, hash) do update set created_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea",
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d0b5f9b2ed9600f2df0cc08d283b0cf735c07efd75539f198ec9ccdeb96fcecc"
+}

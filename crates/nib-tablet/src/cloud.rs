@@ -13,6 +13,9 @@
 //! - [`Worker`], for signing in (`cloud_ui.rs`): the UI hands it a [`Job`]
 //!   and picks the [`Outcome`] up from a timer. Jobs run one at a time.
 //! - `Cloud` (`calls.rs`), for apps.
+//!
+//! Sync (`sync_ui.rs`, `nib-sync`) runs on a thread of its own too, with a
+//! client from [`http`].
 
 use std::fs;
 use std::io;
@@ -236,8 +239,19 @@ async fn run(job: Job) -> Outcome {
     }
 }
 
+/// The API's base URL on `server`.
+pub fn api(server: &str) -> String {
+    format!("{server}{API}")
+}
+
 /// A client for `server`'s API, sending `token` if there is one.
 pub(crate) fn client(server: &str, token: &str) -> Result<Client, String> {
+    Ok(Client::new_with_client(&api(server), http(token, Some(TIMEOUT))?))
+}
+
+/// An HTTP client sending `token` if there is one, through rustls. With no
+/// `timeout`, a request may last as long as it likes (the live connection).
+pub(crate) fn http(token: &str, timeout: Option<Duration>) -> Result<reqwest::Client, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // ring, not aws-lc-rs (rustls's choice, for post-quantum key exchange):
@@ -254,14 +268,11 @@ pub(crate) fn client(server: &str, token: &str) -> Result<Client, String> {
         let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|e| e.to_string())?;
         headers.insert(reqwest::header::AUTHORIZATION, value);
     }
-    let http = reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
-        .default_headers(headers)
-        .connect_timeout(TIMEOUT)
-        .timeout(TIMEOUT)
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(Client::new_with_client(&format!("{server}{API}"), http))
+    let mut builder = reqwest::Client::builder().tls_backend_preconfigured(tls).default_headers(headers).connect_timeout(TIMEOUT);
+    if let Some(t) = timeout {
+        builder = builder.timeout(t);
+    }
+    builder.build().map_err(|e| e.to_string())
 }
 
 /// A QR code of `text` as black-on-white pixels with the standard 4-module

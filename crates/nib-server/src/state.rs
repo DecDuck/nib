@@ -4,6 +4,7 @@ use std::sync::Arc;
 use sqlx::PgPool;
 
 use crate::ai::Ai;
+use crate::live::Hub;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -18,11 +19,14 @@ pub struct AppState {
     pub tablet_bundle: Option<PathBuf>,
     /// The language models the notebook's Ask brush can use (`NIB_AI_CONFIG`).
     pub ai: Arc<Ai>,
+    /// The live connections on this process (`live.rs`).
+    pub live: Arc<Hub>,
 }
 
 impl AppState {
     pub fn new(db: PgPool, public_url: impl Into<String>) -> Self {
         Self {
+            live: Hub::new(db.clone()),
             db,
             public_url: public_url.into().trim_end_matches('/').to_string(),
             tablet_bundle: None,

@@ -16,6 +16,7 @@ use crate::library_ui::{self, LibraryUi};
 use crate::platform::SCALE_FACTOR;
 use crate::services::{self, Services, Shared};
 use crate::store::Library;
+use crate::sync_ui::{self, SyncUi};
 use crate::wifi_ui;
 
 slint::include_modules!();
@@ -29,6 +30,8 @@ pub struct UiHost {
     /// `AppCx::cloud`.
     #[allow(dead_code)]
     pub cloud: Rc<Cloud>,
+    /// The library's sync with the server (`sync_ui.rs`).
+    pub sync: Rc<SyncUi>,
     /// The running apps, in `apps::APPS` order.
     pub apps: RefCell<Vec<Box<dyn App>>>,
     sleep: Rc<Cell<bool>>,
@@ -129,10 +132,13 @@ pub fn build(backend: &str, services: Services, library: Library) -> Result<UiHo
     let [full, cable] = services::attach(&ui, &services);
     let clock = clock::attach(&ui);
     let wifi = wifi_ui::attach(&ui, &services);
-    let account = library.resolve(cloud::FILE).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    let other = |e: std::io::Error| slint::PlatformError::Other(e.to_string());
+    let account = library.resolve(cloud::FILE).map_err(other)?;
+    let root = library.resolve("").map_err(other)?;
     let cloud = Cloud::start(&cloud::Account::load(&account));
-    let account = cloud_ui::attach(&ui, account, cloud.clone());
     let library = library_ui::attach(&ui, library);
+    let sync = sync_ui::attach(&ui, library.clone(), root, cloud_ui::LABEL);
+    let account = cloud_ui::attach(&ui, account, cloud.clone(), sync.clone());
     let apps = RefCell::new(apps::APPS.iter().map(|a| (a.start)(&ui, &library)).collect());
-    Ok(UiHost { ui, services, library, cloud, apps, sleep, refresh, _timers: [full, cable, clock, wifi], account_timer: account })
+    Ok(UiHost { ui, services, library, cloud, sync, apps, sleep, refresh, _timers: [full, cable, clock, wifi], account_timer: account })
 }

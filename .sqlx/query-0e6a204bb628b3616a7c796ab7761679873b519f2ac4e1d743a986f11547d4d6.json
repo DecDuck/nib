@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select size from sync_blobs where user_id = $1 and hash = $2 for key share",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sync_blobs",
+            "name": "size"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0e6a204bb628b3616a7c796ab7761679873b519f2ac4e1d743a986f11547d4d6"
+}

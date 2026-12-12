@@ -7,7 +7,8 @@ default-run = "nib-server"
 
 [dependencies]
 argon2.workspace = true
-axum.workspace = true
+# `ws`: the live connection (live.rs).
+axum = { workspace = true, features = ["ws"] }
 base64.workspace = true
 chrono.workspace = true
 futures.workspace = true

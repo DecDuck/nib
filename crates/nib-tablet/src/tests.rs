@@ -351,7 +351,11 @@ fn screenshots() {
     account.set_name("Ada Lovelace".into());
     account.set_email("ada@example.com".into());
     account.set_state("signed-in".into());
+    host.sync.stop_ticking();
+    account.set_sync("Up to date".into());
     shot("06g-account-signed-in", vec![]);
+    account.set_sync("Offline · last synced today 14:05".into());
+    shot("06g-account-sync-offline", vec![]);
     ui.set_settings_section(8);
     shot("06h-about", vec![]);
     // Pen & ink: the Ask brush's handwriting, ticked; the replies below are

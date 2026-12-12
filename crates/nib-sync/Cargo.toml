@@ -1,0 +1,25 @@
+[package]
+name = "nib-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Keeps a nib library folder in step with a nib server, over a live connection"
+
+[dependencies]
+chrono.workspace = true
+futures.workspace = true
+nib-client.workspace = true
+# The caller brings the client (its TLS setup and token): no TLS features here.
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "macros"] }
+# The live connection's WebSocket, run over reqwest's upgraded connection (so
+# it uses the caller's TLS): only the handshake helpers, no TLS or TCP.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

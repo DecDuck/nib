@@ -18,13 +18,15 @@ use slint::{ComponentHandle as _, Global as _, Image, Rgb8Pixel, SharedPixelBuff
 use crate::app::{Account as AccountUi, AppWindow, Page};
 use crate::calls::Cloud;
 use crate::cloud::{self, Account, Fail, Job, Outcome, Request, Worker};
+use crate::sync_ui::SyncUi;
 
 /// How often finished requests are picked up.
 const TICK: Duration = Duration::from_millis(500);
 /// Settings > Sync & account.
 const PANE: i32 = 7;
-/// The device's name in the server's list of devices.
-const LABEL: &str = if cfg!(feature = "device") { "Paper Pro" } else { "nib simulator" };
+/// The device's name in the server's list of devices (and in the names of
+/// its copies when an edit conflicts).
+pub const LABEL: &str = if cfg!(feature = "device") { "Paper Pro" } else { "nib simulator" };
 /// The QR code's size on the panel, at most, in panel pixels.
 const QR_PIXELS: usize = 400;
 
@@ -43,6 +45,8 @@ struct State {
     worker: Worker,
     /// Apps' calls, which go as this account.
     cloud: Rc<Cloud>,
+    /// The library's sync, which runs as this account.
+    sync: Rc<SyncUi>,
     phase: Phase,
     /// Jobs sent and not answered yet.
     busy: usize,
@@ -184,6 +188,7 @@ fn handle(s: &mut State, outcome: Outcome, ui: &AppWindow) {
 /// Push the state into `Account`, writing only what changed.
 fn show(ui: &AppWindow, s: &State) {
     s.cloud.set_account(&s.account);
+    s.sync.set_account(&s.account);
     let a = AccountUi::get(ui);
     let state = match s.phase {
         Phase::SignedOut => "signed-out",
@@ -238,7 +243,7 @@ fn editable(server: &str) -> String {
 
 /// Hook up `Account` and start the tick. `path` is the account file, which
 /// `cloud` was started with. Keep the returned timer alive.
-pub fn attach(ui: &AppWindow, path: PathBuf, cloud: Rc<Cloud>) -> slint::Timer {
+pub fn attach(ui: &AppWindow, path: PathBuf, cloud: Rc<Cloud>, sync: Rc<SyncUi>) -> slint::Timer {
     let account = Account::load(&path);
     let signed_in = account.signed_in();
     let state = Rc::new(RefCell::new(State {
@@ -246,6 +251,7 @@ pub fn attach(ui: &AppWindow, path: PathBuf, cloud: Rc<Cloud>) -> slint::Timer {
         account,
         worker: Worker::start(),
         cloud,
+        sync,
         phase: if signed_in { Phase::SignedIn } else { Phase::SignedOut },
         busy: 0,
         offline: false,
@@ -329,8 +335,9 @@ pub fn attach(ui: &AppWindow, path: PathBuf, cloud: Rc<Cloud>) -> slint::Timer {
         while let Some(outcome) = s.worker.try_recv() {
             handle(&mut s, outcome, &ui);
         }
-        // An app's call was refused: the server no longer knows this tablet.
-        if s.cloud.take_refused() && matches!(s.phase, Phase::SignedIn) {
+        // An app's call or sync was refused: the server no longer knows this tablet.
+        let refused = s.cloud.take_refused() | s.sync.take_refused();
+        if refused && matches!(s.phase, Phase::SignedIn) {
             s.account.token.clear();
             s.save();
             s.signed_out("This tablet was signed out from the server. Sign in again to use it.");

@@ -26,6 +26,7 @@ mod services;
 mod select;
 mod sleep;
 mod store;
+mod sync_ui;
 mod touch;
 mod wifi_ui;
 

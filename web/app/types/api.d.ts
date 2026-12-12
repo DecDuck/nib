@@ -287,6 +287,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sync/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What changed in your library after `since`, oldest first. */
+        get: operations["sync_changes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sync/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Changes from a device, each taken or not on its own: see the module docs. */
+        post: operations["sync_push"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sync/blobs/missing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Which of these contents the server doesn't have. Those it has are kept
+         *     for at least another day, so they can be pushed without uploading.
+         */
+        post: operations["sync_missing_blobs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -355,6 +409,8 @@ export interface components {
             token?: string | null;
             user?: components["schemas"]["User"];
         };
+        /** @enum {string} */
+        EntryKind: "file" | "folder";
         HealthResponse: {
             status: string;
         };
@@ -384,6 +440,12 @@ export interface components {
             token: string;
             user: components["schemas"]["User"];
         };
+        MissingBlobsRequest: {
+            hashes: string[];
+        };
+        MissingBlobsResponse: {
+            missing: string[];
+        };
         PasswordChanged: {
             sessions_ended: number;
         };
@@ -399,6 +461,55 @@ export interface components {
         SetPasswordRequest: {
             new_password: string;
         };
+        /** @description A path changed on a device. */
+        SyncChange: {
+            path: string;
+            kind: components["schemas"]["EntryKind"];
+            hash?: string | null;
+            size: number;
+            deleted: boolean;
+            /** Format: date-time */
+            modified: string;
+            base_rev: number;
+        };
+        /** @description What changed in your library, oldest change first. */
+        SyncChanges: {
+            entries: components["schemas"]["SyncEntry"][];
+            rev: number;
+            more: boolean;
+        };
+        SyncChangesQuery: {
+            since: number;
+        };
+        /**
+         * @description One path in your library as the server has it: a file, a folder, or a
+         *     deleted one (so devices learn of the delete).
+         */
+        SyncEntry: {
+            path: string;
+            kind: components["schemas"]["EntryKind"];
+            hash?: string | null;
+            size: number;
+            deleted: boolean;
+            rev: number;
+            /** Format: date-time */
+            modified: string;
+            /** Format: uuid */
+            device?: string | null;
+        };
+        SyncPushRequest: {
+            changes: components["schemas"]["SyncChange"][];
+        };
+        SyncPushResponse: {
+            results: components["schemas"]["SyncResult"][];
+        };
+        SyncResult: {
+            path: string;
+            status: components["schemas"]["SyncStatus"];
+            entry?: components["schemas"]["SyncEntry"];
+        };
+        /** @enum {string} */
+        SyncStatus: "applied" | "conflict" | "missing" | "refused";
         User: {
             /** Format: uuid */
             id: string;
@@ -795,6 +906,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AiModels"];
+                };
+            };
+        };
+    };
+    sync_changes: {
+        parameters: {
+            query?: {
+                since?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncChanges"];
+                };
+            };
+        };
+    };
+    sync_push: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncPushRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncPushResponse"];
+                };
+            };
+        };
+    };
+    sync_missing_blobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MissingBlobsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingBlobsResponse"];
                 };
             };
         };

@@ -141,6 +141,8 @@ export global Account {
     in-out property <string> email;
     /// Signed in, but the server didn't answer the last check.
     in-out property <bool> offline;
+    /// Where the library's sync is at (sync_ui.rs): "Up to date", ...
+    in-out property <string> sync;
     /// Why the tablet is signed out, if something happened (an expired code,
     /// a revoked device, an unreachable server).
     in-out property <string> message;

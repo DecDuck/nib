@@ -1,6 +1,6 @@
 # nib-server
 
-The cloud side of nib: users, and tablets signed in to them. Axum with sqlx on Postgres. The API is described by an
+The cloud side of nib: users, tablets signed in to them, and the library they sync. Axum with sqlx on Postgres. The API is described by an
 OpenAPI spec generated from the code (oasgen), and `nib-client` is a typed client generated from that spec
 (progenitor).
 
@@ -8,6 +8,7 @@ OpenAPI spec generated from the code (oasgen), and `nib-client` is a typed clien
 |---|---|
 | `crates/nib-server` | The server: `src/users.rs` (sign-in, users), `src/devices.rs` (tablet sign-in), `src/auth.rs` (passwords, tokens, extractors), `migrations/` |
 | `crates/nib-client` | Typed client, generated at build time from `openapi/openapi.json` |
+| `crates/nib-sync` | Keeps a library folder in step with the server over the live connection (the tablet uses it), see [Sync](#sync) |
 | `crates/nib-e2e` | Tests that drive the real server through the client, against Postgres |
 | `web/` | The web UI (Nuxt 4, Nuxt UI): see `web/README.md` |
 | `deploy/helm/nib` | Helm chart for both, see [Deploying](#deploying) |
@@ -144,6 +145,63 @@ conversations: `ai.rs` (models and providers), `ask.rs` (the endpoints), table `
   between `<question>` tags; the server keeps that as the exchange's question and sends on only the reply. An
   exchange is kept once its reply is complete, and not if the tablet stopped listening.
 
+## Sync
+
+Every device signed in to an account has the same library. Server: `sync.rs` (endpoints), tables `sync_entries` and
+`sync_blobs` (migration 0004). Device: the `nib-sync` crate.
+
+- **Model.** The server keeps each user's library as entries by path: a file (the SHA-256 of its contents), a folder,
+  or a tombstone for a deleted path, which is how other devices learn of deletes. Contents are kept by hash, per user
+  (so nobody learns what another user has by guessing a hash), in Postgres. Every change takes the user's next change
+  number (`users.sync_rev`, its row locked until the change commits, so changes become visible in order); a device
+  keeps the last number it has seen and asks for what came after it.
+- **Endpoints.** `GET /sync/changes?since=N` (a page of 500, oldest first; `rev` lower than `since` means the server's
+  library was reset and the device starts over); `POST /sync/blobs/missing` (which hashes the server lacks; those it has
+  are kept another day); `PUT /sync/blobs/{hash}` (the body must hash to it; up to 256 MiB) and `GET
+  /sync/blobs/{hash}`, plain axum (raw bytes, not in the spec); `POST /sync/push`.
+- **Never overwritten unseen.** Each pushed change names the `rev` it was made to (`base_rev`, 0 for a path new to the
+  device). If the path changed since, the answer is `conflict` with what the server has, and the device settles it
+  and pushes again. A change to what the server already has is taken whatever its base. `missing`: upload the
+  contents first. `refused`: a path the server won't keep (`..`, absolute, empty parts). A folder is deleted only once
+  nothing in it is left.
+- **Contents no entry uses** are deleted a day later, hourly (`sync::collect_garbage`), so a file deleted and restored
+  within the day isn't uploaded again. There is no version history yet.
+- **The device side** (`nib-sync`): `.sync` in the library root is its manifest, each path as it was when last in step
+  (rev, hash, and the size and modified time it had then, so an untouched file isn't read to tell). A pass fetches the
+  changes and settles each: the same here already, noted; unchanged here, taken (written through a temporary file,
+  renamed into place only if the file is still as it was); changed on both sides, nothing is lost: the local edit moves
+  aside to `Name (<device> copy).ext` (a sidecar `x.pdf.nib` takes a copy of `x.pdf` with it) and is sent as a new
+  file, and an edit beats a delete either way. Then it sends its own changes: folders first, deletions last, contents
+  uploaded first. Hidden names (a leading dot: the manifest, Trash, settings, account) and `*.tmp` aren't synced.
+  Files an app has open are *held*: their server changes wait in the manifest until let go. A pass runs when the live
+  connection opens or says the library changed, when the device pokes it (a save), when a scan every 20 s finds a
+  change, and every 10 minutes regardless. `cargo test -p nib-e2e --test sync` runs two devices against the server.
+
+## The live connection
+
+`GET /api/live` (`live.rs`, plain axum) is a WebSocket each device keeps open, so the server tells it things as they
+happen instead of being polled. It is meant for everything instant: today "your library changed" and messages between
+one user's devices; screen sharing and notifications are to come this way.
+
+- JSON text frames with a `type`. The server says `hello` first (`user`, `device`: the connection's token id, `rev`:
+  the newest library change, `ping`: seconds), then `sync` (`rev`, `device`; nobody hears of their own changes),
+  `message` (`from`, `to`, `body`) and `resync` (events may have been lost: ask for what you need). A device may send
+  `send` (`to`: a device id or null for all its other ones; `body`: any JSON up to 4000 bytes). Unknown types are
+  ignored both ways, so either side can be newer.
+- Authenticated like any request. Signed in by the web UI's cookie instead of a bearer token, the `Origin` must be
+  `PUBLIC_URL`'s, so another site's page can't open one with your cookie.
+- The server pings every 30 s and drops a connection silent for 90 s; on each ping it checks the token, and a revoked
+  one gets close code 4001 (signed out). Devices reconnect with backoff (1 s doubling to 5 minutes); a server without
+  `/live` (404) is polled for changes every minute instead.
+- **Many replicas.** Events go through Postgres `LISTEN`/`NOTIFY` on channel `nib_live` (`live::publish`). Published in
+  a transaction, an event goes out when it commits, so a device never hears of a change it can't read yet. Each
+  process has one listening connection and fans events out to its own sockets (`live::Hub`); after that connection
+  drops and comes back, every socket gets `resync`.
+- **Not HTTP/3.** WebSocket over HTTP/1.1 goes through any ingress and needs nothing new on the tablet (it is an
+  upgrade of a `reqwest` request, through the same rustls setup). Streams of their own per feature (screen frames
+  apart from control messages) would be the reason to move to WebTransport; `NOTIFY` payloads (8000 bytes) are also
+  too small for screen frames, which will need a relay of their own between replicas (or sticky sessions).
+
 ## Changing the API or the schema
 
 - **Migrations**: add `crates/nib-server/migrations/NNNN_name.sql`; never edit one that has been applied anywhere.
@@ -168,6 +226,7 @@ port, and drives it through `nib-client`.
 ## Not done yet
 
 - No way to change a name or role except removing and adding the user.
+- Sync: the web UI doesn't show the library yet, and nothing uses messages between devices yet.
 
 ## Deploying
 
@@ -215,6 +274,9 @@ helm install nib deploy/helm/nib \
   `NIB_AI_CONFIG`. The API keys go in `server.ai.apiKeys` (a Secret the chart keeps, e.g. `ANTHROPIC_API_KEY`) or a
   Secret of yours, `server.ai.existingSecret`; either way each key becomes an environment variable for
   `api_key_env` to name.
+- **Uploads and WebSockets**: the default `ingress.annotations` are for ingress-nginx: bodies up to 260 MiB (synced
+  files go up whole) and an hour's read and send timeouts (the live connection). Set your controller's equivalents
+  if it isn't nginx.
 - **PUBLIC_URL** comes from `publicUrl`, or `https://<ingress.host>` (`http://` with `ingress.tls.enabled: false`).
 - **First admin**: `kubectl exec -i deploy/<release>-nib-server -- nib-server add-user you@example.com "Your Name"
   --admin`, with the password on stdin; `nib-server set-password <email>` the same way for a forgotten one. The

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from sync_blobs b where created_at < now() - interval '1 day'\n         and not exists (select 1 from sync_entries e where e.user_id = b.user_id and e.hash = b.hash)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "fbf5c8f247b305b9db2f40c1816f1900964de4ea86dc47095addbce1f19994c6"
+}

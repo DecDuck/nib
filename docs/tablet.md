@@ -56,7 +56,7 @@ RMPP_HOST=root@<tablet-ip> scripts/tablet/deploy.sh --run 30   # upload (gzip ov
 
 A WSL that can't reach crates.io (some corporate networks) can build from crates vendored on Windows:
 `cargo vendor --versioned-dirs C:\some\dir` there, then `NIB_VENDOR=/mnt/c/some/dir scripts/tablet/build.sh`, which
-builds offline from it. Vendor again after `Cargo.lock` changes.
+builds offline from it. Vendor again after `Cargo.lock` changes (sync added `tokio-tungstenite`).
 
 `run-nib.sh` on the device stops xochitl, holds a wakelock, runs the app, and always restores xochitl.
 The log is written to `/home/root/nib/nib-tablet.log`.
@@ -137,7 +137,8 @@ file browser, event loop) knows apps only through the registry in `src/apps/mod.
   `open(Launch)` (a file, or a launcher tile's name), `frame` (each turn while its page shows, before the frame is
   drawn: apply UI requests), `save(force)`, `follow_move` (a file it may have open was renamed or moved),
   `pen` (pen events, from the stroke's start), `surface` (what a finger at x, y is on: UI, a page to scroll, or a
-  palm) and `scroll`. `AppCx::page_turned(flash)` tells the loop the whole page changed.
+  palm) and `scroll`; `open_files` (what sync must leave alone while its page shows) and `changed_on_disk` (sync
+  replaced a file it may have loaded). `AppCx::page_turned(flash)` tells the loop the whole page changed.
 - Its UI state is an exported Slint global (`NotebookUi`), so its Rust side never touches `AppWindow`'s
   properties. `app.slint` places its page (shown when `page == Page.app && app == "<id>"`) and its overlays.
 - Launching: a file goes to the app its extension is registered to (`FileEntry.app`); a launcher tile whose id
@@ -345,6 +346,16 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   signed in, `done` gets `Fail::SignedOut` (never from inside `call`); a refused token also signs the tablet out in
   Settings. `cancel(id)` drops a call and its callbacks. For requests the generated client has no method for (a
   streamed reply), `nib_client::ClientInfo` gives the `reqwest` client, with the token, and the base URL.
+- Sync (`sync_ui.rs`, the `nib-sync` crate; the protocol is in `docs/server.md`, Sync): while signed in, the library
+  is kept in step with the server, on a thread of its own ("nib-sync"), over the live connection (a WebSocket to
+  `/api/live`, which says at once when another device changed something). Settings > Sync & account starts it with
+  the account and shows where it is at on one line ("Up to date", "Syncing…" with no count, "Offline · last synced
+  …"), written only when that changes. A refused token signs the tablet out. Files the shown app has open
+  (`App::open_files`) are held: sync doesn't write them until the page is left, which pokes it, and so do file
+  moves; saves are found by a scan every 20 s. What sync changed refills the lists (one refresh) and goes to the
+  other apps (`App::changed_on_disk`: the notebook forgets a file it has loaded, so it is read again). A file deleted
+  on another device goes to the Trash here. When a file was edited here and elsewhere, the edit here becomes
+  `Name (Paper Pro copy).ink` (`nib simulator copy` in the simulator).
 - See `docs/system-apis.md` for the full device survey (Wi-Fi, sensors, pen battery, …).
 
 ## Open items / unverified on hardware
@@ -353,7 +364,7 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
 - Notebooks have one page each.
 - Reader: the home screen's Reader tile is still a placeholder (documents open from the file browser).
   Previews aren't kept on disk, so they render again after a restart.
-- Sync & account has only run in the simulator and the screenshots.
+- Sync & account has only run in the simulator and the screenshots; sync itself only in the e2e tests (`nib-e2e`).
 - Wi-Fi join, disconnect and forget have only run against the fake; state and the network list are checked on
   the device (2026-12-10).
 - Sleep: the early wake-up (refused suspend) is diagnosed from the device journal (2026-12-10); the fix (wait for

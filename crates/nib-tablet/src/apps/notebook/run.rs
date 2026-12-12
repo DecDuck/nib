@@ -348,6 +348,22 @@ impl App for NotebookApp {
         }
     }
 
+    fn open_files(&self) -> Vec<String> {
+        match &self.open {
+            Some(Open::Notebook { path, .. }) => vec![path.clone()],
+            Some(Open::Document(r)) => vec![r.path.clone(), crate::store::sidecar(&r.path)],
+            None => Vec::new(),
+        }
+    }
+
+    /// Forget it, so opening it again reads the new version. Its own ink
+    /// was saved when its page was left.
+    fn changed_on_disk(&mut self, path: &str) {
+        if self.open_files().iter().any(|p| p == path) {
+            self.open = None;
+        }
+    }
+
     fn pen(&mut self, cx: &mut AppCx, event: InputEvent) {
         let tip = tip(cx.ui());
         match event {

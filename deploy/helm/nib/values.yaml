@@ -128,7 +128,13 @@ postgres:
 ingress:
   enabled: true
   className: ""
-  annotations: {}
+  # For ingress-nginx (other controllers ignore them; set their own here):
+  # synced files are uploaded whole (nib-server takes up to 256 MiB), and each
+  # tablet keeps a WebSocket open at /api/live, pinged every 30 s.
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "260m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
   host: nib.example.com
   tls:
     enabled: true

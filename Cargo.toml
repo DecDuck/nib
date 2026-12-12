@@ -4,6 +4,7 @@ members = [
     "crates/nib-server",
     "crates/nib-client",
     "crates/nib-e2e",
+    "crates/nib-sync",
     "crates/nib-system",
     "crates/nib-tablet",
     "crates/quill",
@@ -55,6 +56,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 
 nib-server = { path = "crates/nib-server" }
 nib-client = { path = "crates/nib-client" }
+nib-sync = { path = "crates/nib-sync" }
 nib-system = { path = "crates/nib-system" }
 quill = { path = "crates/quill" }
 quill-sys = { path = "crates/quill-sys" }

@@ -193,3 +193,120 @@ pub struct InstallLink {
     /// Whether the script installs nib too, or only signs an installed nib in.
     pub installs_nib: bool,
 }
+
+/// What a synced path is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, OaSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKind {
+    File,
+    Folder,
+}
+
+impl EntryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EntryKind::File => "file",
+            EntryKind::Folder => "folder",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        if s == "folder" { EntryKind::Folder } else { EntryKind::File }
+    }
+}
+
+/// One path in your library as the server has it: a file, a folder, or a
+/// deleted one (so devices learn of the delete).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, OaSchema)]
+pub struct SyncEntry {
+    /// Relative to the library root, `/`-separated.
+    pub path: String,
+    pub kind: EntryKind,
+    /// SHA-256 of the contents, 64 hex digits. Files only, and not once deleted.
+    pub hash: Option<String>,
+    pub size: i64,
+    pub deleted: bool,
+    /// The change that left it this way: send it back as `base_rev` to change it again.
+    pub rev: i64,
+    /// When the device says it changed.
+    pub modified: DateTime<Utc>,
+    /// The device that changed it; null for one since signed out.
+    pub device: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct SyncChangesQuery {
+    /// Changes after this one (left out or 0: everything).
+    #[serde(default)]
+    pub since: i64,
+}
+
+/// What changed in your library, oldest change first.
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct SyncChanges {
+    pub entries: Vec<SyncEntry>,
+    /// Ask from here next time.
+    pub rev: i64,
+    /// More changes are waiting: ask again from `rev`.
+    pub more: bool,
+}
+
+/// A path changed on a device.
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct SyncChange {
+    pub path: String,
+    pub kind: EntryKind,
+    /// The contents' SHA-256 (hex), uploaded first. Files only, not when deleted.
+    pub hash: Option<String>,
+    pub size: i64,
+    pub deleted: bool,
+    pub modified: DateTime<Utc>,
+    /// The `rev` of the entry this change was made to; 0 for a path the device
+    /// hasn't had from the server.
+    pub base_rev: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct SyncPushRequest {
+    pub changes: Vec<SyncChange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, OaSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncStatus {
+    /// Taken: `entry` is the path as it is now.
+    Applied,
+    /// The path changed since `base_rev`: `entry` is what the server has.
+    /// Settle it with what you have, then push again.
+    Conflict,
+    /// The server doesn't have the contents: upload them, then push again.
+    Missing,
+    /// Not a path the server keeps (empty, `..`, too long, a folder with
+    /// files in it being deleted).
+    Refused,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct SyncResult {
+    pub path: String,
+    pub status: SyncStatus,
+    pub entry: Option<SyncEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct SyncPushResponse {
+    /// One per change, in order.
+    pub results: Vec<SyncResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct MissingBlobsRequest {
+    /// SHA-256 hashes, hex.
+    pub hashes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct MissingBlobsResponse {
+    /// The ones the server doesn't have: upload them with `PUT /sync/blobs/{hash}`.
+    pub missing: Vec<String>,
+}

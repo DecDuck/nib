@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select exists(select 1 from sync_entries where user_id = $1 and starts_with(path, $2) and not deleted) as \"inside!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "inside!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "77f583658cf2221abdf96108540325b72244e8598f85caf67861dae3ac6b05a8"
+}

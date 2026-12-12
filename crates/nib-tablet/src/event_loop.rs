@@ -126,14 +126,32 @@ pub fn run(display: &mut dyn Display, window: &MinimalSoftwareWindow, host: &UiH
                 return;
             }
         }
-        for (from, to) in host.library.take_moves() {
+        let moves = host.library.take_moves();
+        if !moves.is_empty() {
+            host.sync.poke();
+        }
+        for (from, to) in moves {
             for app in host.apps.borrow_mut().iter_mut() {
                 app.follow_move(&from, to.as_deref());
+            }
+        }
+        // Before anything opens: an app's copy of a file sync replaced is
+        // stale. Not the shown app's: sync holds off its files.
+        let shown = cx.shown_index();
+        for path in host.sync.take_changed() {
+            for (i, app) in host.apps.borrow_mut().iter_mut().enumerate() {
+                if Some(i) != shown {
+                    app.changed_on_disk(&path);
+                }
             }
         }
         if let Some((app, launch)) = host.library.take_launch() {
             cx.with_app(&app, |app, cx| app.open(cx, launch));
         }
+        // Sync leaves the shown app's files alone (and is poked once it lets
+        // them go: a page left was saved).
+        let held = cx.shown_index().and_then(|i| cx.with_index(i, |app, _| app.open_files())).unwrap_or_default();
+        host.sync.hold(&held);
         if host.take_sleep_request() {
             cx.toggle_sleep();
         }

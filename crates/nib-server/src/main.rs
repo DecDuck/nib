@@ -64,6 +64,19 @@ async fn serve() -> Result<(), String> {
     } else {
         eprintln!("nib-server: AI models: {}", models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "));
     }
+    let db = state.db.clone();
+    tokio::spawn(async move {
+        // Synced contents no file uses any more, hourly.
+        let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            hourly.tick().await;
+            match nib_server::sync::collect_garbage(&db).await {
+                Ok(0) => {}
+                Ok(n) => eprintln!("nib-server: sync: deleted {n} unused file contents"),
+                Err(e) => eprintln!("nib-server: sync: deleting unused file contents: {e}"),
+            }
+        }
+    });
     let app = router(state);
     let listener = TcpListener::bind(addr).await.map_err(|e| format!("binding {addr}: {e}"))?;
     eprintln!("nib-server listening on http://{addr}{} (spec at {}/openapi.json)", nib_server::BASE, nib_server::BASE);

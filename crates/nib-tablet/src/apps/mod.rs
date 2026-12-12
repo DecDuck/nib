@@ -178,6 +178,16 @@ pub trait App {
     /// follow it if it is open.
     fn follow_move(&mut self, _from: &str, _to: Option<&str>) {}
 
+    /// The library paths it has open and writes to (a file, its sidecar).
+    /// While its page shows, sync leaves them alone.
+    fn open_files(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Sync changed `path` on disk (from another device; its page isn't
+    /// showing). If the app has it loaded, it reads it again next time.
+    fn changed_on_disk(&mut self, _path: &str) {}
+
     /// Pen input while the page shows (pen down, move, up).
     fn pen(&mut self, _cx: &mut AppCx, _event: InputEvent) {}
 

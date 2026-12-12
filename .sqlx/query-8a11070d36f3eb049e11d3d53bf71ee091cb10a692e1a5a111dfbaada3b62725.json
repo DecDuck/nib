@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update sync_blobs set created_at = now() where user_id = $1 and hash = any($2) returning hash",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "sync_blobs",
+            "name": "hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "ByteaArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8a11070d36f3eb049e11d3d53bf71ee091cb10a692e1a5a111dfbaada3b62725"
+}

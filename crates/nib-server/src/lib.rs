@@ -4,10 +4,12 @@ pub mod auth;
 pub mod devices;
 pub mod error;
 pub mod install;
+pub mod live;
 pub mod models;
 pub mod routes;
 pub mod session;
 pub mod state;
+pub mod sync;
 pub mod users;
 
 use axum::Router;
@@ -47,19 +49,30 @@ fn build() -> (OpenAPI, Router<AppState>) {
         .post("/devices/install", install::create_install_link)
         .get("/ai/models", ask::ai_models)
         .put("/me/model", ask::set_model)
+        .get("/sync/changes", sync::changes)
+        .post("/sync/push", sync::push)
+        .post("/sync/blobs/missing", sync::missing_blobs)
         .route_json_spec("/openapi.json");
 
     server.openapi.info.title = "Nib API".to_string();
     server.openapi.info.version = env!("CARGO_PKG_VERSION").to_string();
     finish_spec(&mut server.openapi);
     let spec = server.openapi.clone();
-    // Not in the spec: shell, the web UI's cookie sessions, and a stream.
+    // Not in the spec: shell, the web UI's cookie sessions, a stream, raw
+    // bytes and the live WebSocket.
     let plain = Router::new()
         .route("/install/{secret}", axum::routing::get(install::install_script))
         .route(
             "/ask",
             axum::routing::post(ask::ask).layer(axum::extract::DefaultBodyLimit::max(ask::MAX_IMAGE + (64 << 10))),
         )
+        .route(
+            "/sync/blobs/{hash}",
+            axum::routing::put(sync::put_blob)
+                .get(sync::get_blob)
+                .layer(axum::extract::DefaultBodyLimit::max(sync::MAX_BLOB)),
+        )
+        .route("/live", axum::routing::get(live::live))
         .route("/session", axum::routing::post(session::create_session).delete(session::delete_session));
     (spec, server.freeze().into_router().merge(plain))
 }

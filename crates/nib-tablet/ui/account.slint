@@ -49,6 +49,7 @@ export component AccountPane inherits VerticalLayout {
                 title: "Server";
                 detail: Account.offline ? Account.server + " · can't reach it right now" : Account.server;
             }
+            if Account.sync != "": Line { title: "Files"; detail: Account.sync; }
         }
         HorizontalLayout {
             alignment: start;
