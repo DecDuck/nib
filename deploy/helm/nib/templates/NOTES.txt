@@ -1,9 +1,22 @@
 nib is at {{ include "nib.publicUrl" . }}
 {{- if not .Values.ingress.enabled }}
 The ingress is disabled: route /api to the {{ include "nib.fullname" . }}-server service and / to {{ include "nib.fullname" . }}-web yourself.
+{{- else if and .Values.ingress.tls.enabled (not .Values.ingress.tls.certManager.issuer) }}
+No cert-manager issuer is set: put the certificate for {{ .Values.ingress.host }} in the Secret {{ include "nib.ingressTlsSecret" . }}.
+{{- end }}
+{{- if .Values.postgres.enabled }}
+
+Postgres runs in the release ({{ include "nib.postgres" . }}, {{ .Values.postgres.persistence.size }} volume
+{{- if .Values.postgres.tls.enabled }}, TLS from the release's own CA{{ end }}). Its data volume and password Secret stay
+when the release is uninstalled; delete them yourself to start over.
 {{- end }}
 
 Make the first admin (the password is read from stdin):
 
   kubectl exec -i -n {{ .Release.Namespace }} deploy/{{ include "nib.fullname" . }}-server -- \
     nib-server add-user you@example.com "Your Name" --admin
+
+Give someone a new password (it ends their web sign-ins, not their tablets'):
+
+  kubectl exec -i -n {{ .Release.Namespace }} deploy/{{ include "nib.fullname" . }}-server -- \
+    nib-server set-password them@example.com

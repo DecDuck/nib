@@ -1,4 +1,7 @@
 {{- $sel := dict "ctx" $ "component" "server" -}}
+{{- $pg := include "nib.postgres" . -}}
+{{- $pgTls := and .Values.postgres.enabled .Values.postgres.tls.enabled -}}
+{{- $bundle := .Values.server.tabletBundle.image -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,8 +19,8 @@ spec:
       labels:
         {{- include "nib.selectorLabels" $sel | nindent 8 }}
       annotations:
-        # Restart when the connection string changes.
-        checksum/database: {{ .Values.server.database | toJson | sha256sum }}
+        # Restart when the database settings change.
+        checksum/database: {{ list .Values.server.database .Values.postgres | toJson | sha256sum }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -27,6 +30,19 @@ spec:
         # distroless's nonroot user.
         runAsUser: 65532
         runAsGroup: 65532
+      {{- if $bundle.repository }}
+      initContainers:
+        # The tablet bundle comes in its own image; copy it where nib-server reads it.
+        - name: tablet-bundle
+          image: {{ include "nib.image" (dict "ctx" $ "image" $bundle) }}
+          imagePullPolicy: {{ $bundle.pullPolicy }}
+          command: [cp, /bundle/nib-tablet-bundle.tar.gz, /var/lib/nib/]
+          securityContext:
+            {{- include "nib.securityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: bundle
+              mountPath: /var/lib/nib
+      {{- end }}
       containers:
         - name: server
           image: {{ include "nib.image" (dict "ctx" $ "image" .Values.server.image) }}
@@ -38,11 +54,36 @@ spec:
               value: "0.0.0.0:3000"
             - name: PUBLIC_URL
               value: {{ include "nib.publicUrl" . | quote }}
+            {{- if .Values.postgres.enabled }}
+            # The chart's Postgres. The rest of the connection comes from the
+            # standard PG* variables, so the password needs no URL escaping.
+            - name: DATABASE_URL
+              value: "postgres://{{ $pg }}:5432/{{ .Values.postgres.database }}"
+            - name: PGUSER
+              value: {{ .Values.postgres.username | quote }}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "nib.postgresSecret" . }}
+                  key: {{ include "nib.postgresSecretKey" . }}
+            {{- if $pgTls }}
+            # TLS, and only to the Postgres whose certificate the release's CA signed.
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /etc/nib/postgres-ca/ca.crt
+            {{- end }}
+            {{- else }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
                   name: {{ include "nib.databaseSecret" . }}
                   key: {{ .Values.server.database.existingSecretKey }}
+            {{- end }}
+            {{- if $bundle.repository }}
+            - name: NIB_TABLET_BUNDLE
+              value: /var/lib/nib/nib-tablet-bundle.tar.gz
+            {{- end }}
             {{- with .Values.server.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -58,8 +99,37 @@ spec:
               path: /api/health
               port: http
             periodSeconds: 20
+          {{- if or $pgTls $bundle.repository }}
+          volumeMounts:
+            {{- if $pgTls }}
+            - name: postgres-ca
+              mountPath: /etc/nib/postgres-ca
+              readOnly: true
+            {{- end }}
+            {{- if $bundle.repository }}
+            - name: bundle
+              mountPath: /var/lib/nib
+              readOnly: true
+            {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.server.resources | nindent 12 }}
+      {{- if or $pgTls $bundle.repository }}
+      volumes:
+        {{- if $pgTls }}
+        - name: postgres-ca
+          secret:
+            secretName: {{ $pg }}-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if $bundle.repository }}
+        - name: bundle
+          emptyDir:
+            sizeLimit: 100Mi
+        {{- end }}
+      {{- end }}
       {{- with .Values.server.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

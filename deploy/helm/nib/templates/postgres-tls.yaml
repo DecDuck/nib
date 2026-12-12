@@ -1,0 +1,69 @@
+{{- if and .Values.postgres.enabled .Values.postgres.tls.enabled }}
+{{- if not (.Capabilities.APIVersions.Has "cert-manager.io/v1") }}
+{{- fail "postgres.tls.enabled needs cert-manager (https://cert-manager.io) in the cluster; install it or set postgres.tls.enabled=false" }}
+{{- end }}
+{{- $name := include "nib.postgres" . -}}
+{{- /*
+A CA of the release's own, used only between nib-server and Postgres:
+self-signed issuer -> CA certificate -> CA issuer -> Postgres's certificate.
+nib-server trusts the CA (ca.crt in Postgres's certificate Secret).
+*/}}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-selfsigned
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-ca
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: {{ $name }}-ca
+  secretName: {{ $name }}-ca
+  duration: 87600h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: {{ $name }}-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-ca
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ $name }}-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-tls
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+spec:
+  secretName: {{ $name }}-tls
+  duration: {{ .Values.postgres.tls.duration }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+    - {{ $name }}
+    - {{ $name }}.{{ .Release.Namespace }}
+    - {{ $name }}.{{ .Release.Namespace }}.svc
+    - {{ $name }}.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    name: {{ $name }}-ca
+    kind: Issuer
+{{- end }}

@@ -30,15 +30,33 @@ app.kubernetes.io/component: {{ .component }}
 {{- if .Values.publicUrl -}}
 {{- .Values.publicUrl | trimSuffix "/" -}}
 {{- else -}}
-{{- printf "%s://%s" (ternary "https" "http" (gt (len .Values.ingress.tls) 0)) .Values.ingress.host -}}
+{{- printf "%s://%s" (ternary "https" "http" .Values.ingress.tls.enabled) .Values.ingress.host -}}
 {{- end -}}
 {{- end -}}
 
+{{- define "nib.ingressTlsSecret" -}}
+{{- .Values.ingress.tls.secretName | default (printf "%s-tls" (include "nib.fullname" .)) -}}
+{{- end -}}
+
+{{/* Your own Postgres: the Secret with DATABASE_URL. */}}
 {{- define "nib.databaseSecret" -}}
 {{- .Values.server.database.existingSecret | default (printf "%s-database" (include "nib.fullname" .)) -}}
 {{- end -}}
 
-{{/* Both containers run unprivileged, with nothing to write to. */}}
+{{/* The chart's Postgres. */}}
+{{- define "nib.postgres" -}}
+{{- printf "%s-postgres" (include "nib.fullname" .) -}}
+{{- end -}}
+
+{{- define "nib.postgresSecret" -}}
+{{- .Values.postgres.existingSecret | default (include "nib.postgres" .) -}}
+{{- end -}}
+
+{{- define "nib.postgresSecretKey" -}}
+{{- ternary .Values.postgres.existingSecretKey "password" (not (empty .Values.postgres.existingSecret)) -}}
+{{- end -}}
+
+{{/* Both app containers run unprivileged, with nothing to write to. */}}
 {{- define "nib.securityContext" -}}
 allowPrivilegeEscalation: false
 readOnlyRootFilesystem: true

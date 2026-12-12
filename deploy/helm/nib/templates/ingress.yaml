@@ -5,21 +5,32 @@ metadata:
   name: {{ include "nib.fullname" . }}
   labels:
     {{- include "nib.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
+  {{- $issuer := .Values.ingress.tls.certManager.issuer }}
+  {{- if or .Values.ingress.annotations (and .Values.ingress.tls.enabled $issuer) }}
   annotations:
+    {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if and .Values.ingress.tls.enabled $issuer }}
+    {{- if eq .Values.ingress.tls.certManager.issuerKind "ClusterIssuer" }}
+    cert-manager.io/cluster-issuer: {{ $issuer | quote }}
+    {{- else if eq .Values.ingress.tls.certManager.issuerKind "Issuer" }}
+    cert-manager.io/issuer: {{ $issuer | quote }}
+    {{- else }}
+    {{- fail "ingress.tls.certManager.issuerKind is ClusterIssuer or Issuer" }}
+    {{- end }}
+    {{- end }}
   {{- end }}
 spec:
   {{- with .Values.ingress.className }}
   ingressClassName: {{ . }}
   {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- if .Values.ingress.tls.enabled }}
   tls:
-    {{- range . }}
-    - secretName: {{ .secretName }}
+    # cert-manager fills this Secret when an issuer is named; otherwise you do.
+    - secretName: {{ include "nib.ingressTlsSecret" . }}
       hosts:
-        - {{ $.Values.ingress.host }}
-    {{- end }}
+        - {{ .Values.ingress.host }}
   {{- end }}
   rules:
     - host: {{ .Values.ingress.host }}

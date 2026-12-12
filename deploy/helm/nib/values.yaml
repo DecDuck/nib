@@ -1,5 +1,6 @@
 # Where people reach nib: the tablet shows <publicUrl>/link next to its sign-in
-# code. Empty: https://<ingress.host> (http:// without ingress.tls).
+# code, and setup commands point here. Empty: https://<ingress.host>
+# (http:// with ingress.tls.enabled false).
 publicUrl: ""
 
 imagePullSecrets: []
@@ -13,12 +14,22 @@ server:
     pullPolicy: IfNotPresent
   # Migrations run at startup; a Postgres advisory lock keeps replicas from racing.
   replicas: 1
-  # The Postgres connection string (DATABASE_URL). Give it here and the chart
-  # keeps it in a Secret, or name a Secret you manage.
+  # Your own Postgres, when postgres.enabled is false: its connection string
+  # (DATABASE_URL), given here (the chart keeps it in a Secret) or in a Secret
+  # you manage.
   database:
     url: ""
     existingSecret: ""
     existingSecretKey: DATABASE_URL
+  # The nib build that setup commands install on a tablet (NIB_TABLET_BUNDLE).
+  # An image with the bundle at /bundle/nib-tablet-bundle.tar.gz: build it with
+  # deploy/tablet-bundle/Dockerfile. Without one, setup commands only sign an
+  # installed nib in.
+  tabletBundle:
+    image:
+      repository: ""
+      tag: ""
+      pullPolicy: IfNotPresent
   # Extra environment variables, e.g. [{ name: RUST_LOG, value: debug }].
   env: []
   resources:
@@ -49,11 +60,56 @@ web:
   tolerations: []
   affinity: {}
 
+# A Postgres for nib, in the release: one instance with a volume. Set enabled
+# to false to use your own (server.database).
+postgres:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "18"
+    pullPolicy: IfNotPresent
+  database: nib
+  username: nib
+  # Empty: made up on first install and kept in the Secret from then on.
+  password: ""
+  # Or a Secret you manage, with the password under existingSecretKey.
+  existingSecret: ""
+  existingSecretKey: password
+  persistence:
+    size: 8Gi
+    # Empty: the cluster's default storage class.
+    storageClass: ""
+  # Encrypt and authenticate the connection from nib-server: Postgres takes
+  # only TLS connections over the network, and nib-server checks its
+  # certificate. The chart makes its own CA for it with cert-manager (which
+  # must be installed), separate from the ingress certificate.
+  tls:
+    enabled: true
+    # How long the server certificate lasts; cert-manager renews it before.
+    duration: 2160h
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 # One host: /api goes to nib-server, everything else to the web UI.
 ingress:
   enabled: true
   className: ""
   annotations: {}
   host: nib.example.com
-  # e.g. [{ secretName: nib-tls }]: the certificate for ingress.host.
-  tls: []
+  tls:
+    enabled: true
+    # The Secret with the certificate. Empty: <release>-nib-tls.
+    secretName: ""
+    # cert-manager issues it when an issuer is named here; without one, put
+    # the certificate in the Secret yourself.
+    certManager:
+      issuer: ""
+      # ClusterIssuer or Issuer (an Issuer in the release's namespace).
+      issuerKind: ClusterIssuer

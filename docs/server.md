@@ -129,12 +129,11 @@ port, and drives it through `nib-client`.
 ## Not done yet
 
 - No way to change a name or role except removing and adding the user.
-- Postgres over TLS: sqlx is built without TLS, which suits a database inside the cluster. A managed database that
-  insists on TLS needs sqlx's `tls-rustls` feature.
 
 ## Deploying
 
-Two images and a Helm chart. The chart has no Postgres: bring your own and give it the connection string.
+Two images (three with the tablet bundle) and a Helm chart, `deploy/helm/nib`. The chart needs
+[cert-manager](https://cert-manager.io) in the cluster, for the ingress certificate and for TLS to Postgres.
 
 ```sh
 docker build -f crates/nib-server/Dockerfile -t <registry>/nib-server:<tag> .   # from the repository root
@@ -142,8 +141,7 @@ docker build -t <registry>/nib-web:<tag> web
 helm install nib deploy/helm/nib \
   --set server.image.repository=<registry>/nib-server --set web.image.repository=<registry>/nib-web \
   --set server.image.tag=<tag> --set web.image.tag=<tag> \
-  --set server.database.existingSecret=<secret with DATABASE_URL> \
-  --set ingress.host=nib.example.com --set 'ingress.tls[0].secretName=nib-tls'
+  --set ingress.host=nib.example.com --set ingress.tls.certManager.issuer=<your ClusterIssuer>
 ```
 
 - **Images**: `values.yaml` has placeholder repositories (`registry.example.com/nib/...`); the tags default to the
@@ -152,12 +150,32 @@ helm install nib deploy/helm/nib \
   `node`. Both run with a read-only root filesystem and no capabilities.
 - **Routing**: one ingress for one host. `/api` goes to nib-server unchanged, everything else to the web UI. The web
   UI's server-side rendering calls nib-server through its Service (`NUXT_API_URL`), not through the ingress.
-- **Database**: `server.database.url` (the chart keeps it in a Secret) or `server.database.existingSecret` (and
-  `existingSecretKey`, default `DATABASE_URL`). The chart refuses to render with neither. Migrations run when the
-  server starts; a Postgres advisory lock keeps replicas from racing.
-- **PUBLIC_URL** comes from `publicUrl`, or `https://<ingress.host>` (`http://` without `ingress.tls`).
-- **First admin**: `kubectl exec -i deploy/nib-server -- nib-server add-user you@example.com "Your Name" --admin`, with
-  the password on stdin. The chart's notes print the exact command.
-- **Probes**: nib-server on `/api/health`, the web UI on `/login`.
+- **Ingress certificate**: `ingress.tls.certManager.issuer` names the issuer (a ClusterIssuer; set `issuerKind:
+  Issuer` for one in the release's namespace), and cert-manager keeps the certificate in `ingress.tls.secretName`
+  (default `<release>-nib-tls`). With no issuer, put a certificate in that Secret yourself; `ingress.tls.enabled:
+  false` for plain http.
+- **Postgres** (`postgres.enabled`, the default): one `postgres:18` StatefulSet with a volume
+  (`postgres.persistence`). The password is made up on first install and kept in a Secret (or `postgres.password`,
+  or `postgres.existingSecret`); the Secret and the volume stay when the release is uninstalled. nib-server gets the
+  connection as `DATABASE_URL` plus the standard `PGUSER`/`PGPASSWORD` variables, so the password needs no URL
+  escaping.
+- **TLS to Postgres** (`postgres.tls.enabled`, the default): the chart makes a CA of its own with cert-manager
+  (self-signed issuer, CA certificate, CA issuer) and a certificate for the Postgres Service. Postgres accepts only
+  TLS 1.3 over the network (its `pg_hba.conf` has only `hostssl` lines), and nib-server connects with
+  `PGSSLMODE=verify-full` against that CA. A sidecar reloads Postgres when cert-manager renews the certificate.
+  The chart refuses to render if cert-manager's API isn't there.
+- **Your own Postgres**: `postgres.enabled=false` and `server.database.url` (the chart keeps it in a Secret) or
+  `server.database.existingSecret` (and `existingSecretKey`, default `DATABASE_URL`). sqlx speaks TLS (rustls, with
+  the webpki roots): add `sslmode=verify-full` to the URL, and `sslrootcert=<path>` for a private CA. Migrations run
+  when the server starts; a Postgres advisory lock keeps replicas from racing.
+- **Tablet bundle** (optional): setup commands install nib as well as signing in when the server has a bundle. Build
+  it into an image and name it in `server.tabletBundle.image`; an init container copies it where nib-server reads it:
+  `scripts/tablet/build.sh`, then `docker build -f deploy/tablet-bundle/Dockerfile -t <registry>/nib-tablet-bundle:<tag>
+  target`.
+- **PUBLIC_URL** comes from `publicUrl`, or `https://<ingress.host>` (`http://` with `ingress.tls.enabled: false`).
+- **First admin**: `kubectl exec -i deploy/<release>-nib-server -- nib-server add-user you@example.com "Your Name"
+  --admin`, with the password on stdin; `nib-server set-password <email>` the same way for a forgotten one. The
+  chart's notes print the exact commands.
+- **Probes**: nib-server on `/api/health`, the web UI on `/login`, Postgres with `pg_isready`.
 - **Watch out**: `/api/*` belongs to nib-server, so nothing in the web UI may serve under it. Nuxt Icon's endpoint is
   moved to `/_nuxt_icon` for this reason (`nuxt.config.ts`).
