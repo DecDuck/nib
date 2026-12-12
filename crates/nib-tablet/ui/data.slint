@@ -128,3 +128,40 @@ export global Net {
         self.join-open = true;
     }
 }
+
+/// Settings > Sync & account and the server dialog. Filled and handled by
+/// src/cloud_ui.rs.
+export global Account {
+    /// signed-out | waiting (for a code) | code (shown, waiting to be
+    /// confirmed) | signed-in
+    in-out property <string> state: "signed-out";
+    /// The server, as shown (without https://).
+    in-out property <string> server;
+    in-out property <string> name;
+    in-out property <string> email;
+    /// Signed in, but the server didn't answer the last check.
+    in-out property <bool> offline;
+    /// Why the tablet is signed out, if something happened (an expired code,
+    /// a revoked device, an unreachable server).
+    in-out property <string> message;
+    /// While the code shows: the code, where to enter it, and a QR code of
+    /// that address with the code filled in.
+    in-out property <string> code;
+    in-out property <string> link;
+    in-out property <image> qr;
+    /// Its size: whole panel pixels per module, so it stays sharp.
+    in-out property <length> qr-size;
+    /// Server dialog: open, and the address typed so far (edited by Rust
+    /// through `key`).
+    in-out property <bool> edit-open;
+    in-out property <string> server-text;
+
+    callback edit-server();
+    /// A key from the on-screen keyboard: a character, or "back".
+    callback key(string);
+    /// Continue in the server dialog: keep the address and sign in.
+    callback save-server();
+    callback sign-in();
+    callback cancel();
+    callback sign-out();
+}

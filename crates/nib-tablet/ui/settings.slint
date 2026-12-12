@@ -1,10 +1,12 @@
 // Full settings: categories on the left, the chosen category on the right.
-// Only light, battery and Wi-Fi state are live; the rest are placeholders.
+// Light, battery, Wi-Fi, file types and the account are live; the rest are
+// placeholders.
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 import { BatteryGlyph, LevelBar, ListRow, SectionHeader, Toggle } from "widgets.slint";
 import { Shell } from "data.slint";
 import { WifiPane } from "wifi.slint";
+import { AccountPane } from "account.slint";
 
 struct Category { name: string, icon: string, }
 
@@ -133,6 +135,8 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
+            if root.section == 7: AccountPane { }
+
             if root.section == 8: VerticalLayout {
                 Row { title: "Device"; Value { text: "reMarkable Paper Pro"; } }
                 Row { title: "Display"; Value { text: "1620 x 2160 colour e-ink"; } }
@@ -141,7 +145,7 @@ export component SettingsPage inherits Rectangle {
                 Row { title: "Licences"; Icon { name: "chevron-right"; size: 20px; } }
             }
 
-            if (root.section >= 3 && root.section <= 5) || root.section == 7: VerticalLayout {
+            if root.section >= 3 && root.section <= 5: VerticalLayout {
                 spacing: 12px;
                 padding-top: 48px;
                 HorizontalLayout { alignment: center; Icon { name: root.categories[root.section].icon; size: 64px; color: Theme.muted; } }

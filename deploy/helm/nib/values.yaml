@@ -1,0 +1,59 @@
+# Where people reach nib: the tablet shows <publicUrl>/link next to its sign-in
+# code. Empty: https://<ingress.host> (http:// without ingress.tls).
+publicUrl: ""
+
+imagePullSecrets: []
+
+server:
+  image:
+    # Placeholder: where you push the image from crates/nib-server/Dockerfile.
+    repository: registry.example.com/nib/nib-server
+    # Empty: the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Migrations run at startup; a Postgres advisory lock keeps replicas from racing.
+  replicas: 1
+  # The Postgres connection string (DATABASE_URL). Give it here and the chart
+  # keeps it in a Secret, or name a Secret you manage.
+  database:
+    url: ""
+    existingSecret: ""
+    existingSecretKey: DATABASE_URL
+  # Extra environment variables, e.g. [{ name: RUST_LOG, value: debug }].
+  env: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+web:
+  image:
+    # Placeholder: where you push the image from web/Dockerfile.
+    repository: registry.example.com/nib/nib-web
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  env: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# One host: /api goes to nib-server, everything else to the web UI.
+ingress:
+  enabled: true
+  className: ""
+  annotations: {}
+  host: nib.example.com
+  # e.g. [{ secretName: nib-tls }]: the certificate for ingress.host.
+  tls: []

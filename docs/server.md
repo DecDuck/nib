@@ -1,0 +1,154 @@
+# nib-server
+
+The cloud side of nib: users, and tablets signed in to them. Axum with sqlx on Postgres. The API is described by an
+OpenAPI spec generated from the code (oasgen), and `nib-client` is a typed client generated from that spec
+(progenitor).
+
+| Crate | What |
+|---|---|
+| `crates/nib-server` | The server: `src/users.rs` (sign-in, users), `src/devices.rs` (tablet sign-in), `src/auth.rs` (passwords, tokens, extractors), `migrations/` |
+| `crates/nib-client` | Typed client, generated at build time from `openapi/openapi.json` |
+| `crates/nib-e2e` | Tests that drive the real server through the client, against Postgres |
+| `web/` | The web UI (Nuxt 4, Nuxt UI): see `web/README.md` |
+| `deploy/helm/nib` | Helm chart for both, see [Deploying](#deploying) |
+
+Everything nib-server serves is under `/api` (`BASE` in `lib.rs`): `/api/me`, `/api/openapi.json`, and so on. The spec's
+paths are relative to that (its `servers` entry says so), so a client's base URL ends in `/api`. One prefix lets a
+reverse proxy put the API and the web UI on one host without rewriting paths: the Nuxt dev server in development, the
+ingress in production.
+
+## Running it
+
+```sh
+docker compose up -d                 # Postgres 18 on localhost:5432 (NIB_PG_PORT to change)
+cp .env.example .env                 # DATABASE_URL, BIND_ADDR, PUBLIC_URL
+cargo run -p nib-server -- add-user you@example.com "Your Name" --admin   # asks for a password
+cargo run -p nib-server              # http://127.0.0.1:3000/api, spec at /api/openapi.json
+cd web && pnpm install && pnpm dev   # http://localhost:3001: use this
+```
+
+In development, open the web UI on port 3001. Its dev server is a reverse proxy for nib-server: `/api/**` goes to
+`http://127.0.0.1:3000` (`NIB_API_URL` to change), so the browser only ever talks to one origin, as it will in
+production.
+
+The server applies migrations when it starts. `add-user` reads the password from `NIB_PASSWORD` if set, otherwise from
+the first line of stdin. It is the only way to make the first admin; after that admins add users through the API.
+
+| Variable | Default | What |
+|---|---|---|
+| `DATABASE_URL` | (required) | Postgres connection string |
+| `BIND_ADDR` | `127.0.0.1:3000` | Where the server listens |
+| `PUBLIC_URL` | `http://<BIND_ADDR>` | Where people reach nib: the web UI (`http://localhost:3001` in development). The tablet shows `<PUBLIC_URL>/link` next to its code, and install links point here |
+| `NIB_TABLET_BUNDLE` | (none) | A `.tar.gz` of what `scripts/tablet/deploy.sh` copies to `/home/root/nib`. Install links install it as well as signing in |
+
+## Users and tokens
+
+- A user has an email (matched without case), a name, an Argon2id password hash and a role: `admin` or `user`.
+  Admins list, add and remove users (`/users`); an admin can't remove themselves, so one is always left. Everyone
+  else can only see themselves (`/me`) and their own devices.
+- Every authenticated request sends `Authorization: Bearer <token>`. Tokens are opaque random strings (`nib_` and 64
+  hex digits), not JWTs. The server stores only their SHA-256, so each one can be revoked and a leaked database signs
+  no one in. Two kinds:
+  - **session**: from `POST /auth/login` with an email and password; lasts 30 days; `POST /auth/logout` revokes it.
+  - **device**: from the tablet sign-in below; doesn't expire; listed at `GET /devices` and revoked with
+    `DELETE /devices/{id}`.
+- Removing a user removes their tokens and devices with them.
+- Handlers take `CurrentUser` (any signed-in user, else 401) or `Admin` (else 403) as an argument. Operations listed
+  in `PUBLIC` in `lib.rs` need no token; the spec marks every other one with the `bearer` scheme.
+
+## Tablet sign-in with a code
+
+The tablet never handles a password. It uses the OAuth device flow (RFC 8628), simplified:
+
+1. The tablet calls `POST /devices/codes` with its name and gets a short `user_code` (8 letters shown as
+   `BCDF-GHJK`: no vowels, so no words, and no letters that look like digits), a secret `device_code`, the
+   `verification_uri` (`<PUBLIC_URL>/link`), `verification_uri_complete` (the same with `?code=`, which the tablet
+   shows as a QR code) and a poll `interval` (5 s). The code lasts 10 minutes.
+2. The tablet shows the code and the address. The person opens it in any browser, signs in to the web UI if they
+   aren't already, and enters the code there, which calls `POST /devices/approve`. Case, spaces and the dash don't
+   matter. The address can carry the code (`/link?code=BCDF-GHJK`) to fill it in.
+3. The tablet polls `POST /devices/token` with `device_code`. The status is `pending` until the code is approved,
+   then `approved` with the token and the user (exactly once: the code is used up), or `expired`. A used or unknown
+   code gives 404.
+
+The tablet only needs the server's address typed once (Settings > Sync & account). A bare name gets `https://`; an IP
+address, `localhost` or a `.local` name gets `http://`.
+
+## Setting a tablet up over USB
+
+To skip typing the address too, the web UI's "Sign in a device" page makes a setup command (`POST /devices/install`):
+
+```sh
+curl -fsSL <PUBLIC_URL>/api/install/<secret> | ssh root@10.11.99.1 sh
+```
+
+(and the same inside `cmd /c "..."` for Windows, whose PowerShell 5 pipe mangles bytes). The computer fetches a shell
+script and the tablet, plugged in over USB, runs it. The link is a device code approved ahead of time for the signed-in
+user, so it works once and for 10 minutes. Fetching it makes the device token. The script writes
+`/home/root/nib/data/.account` (`server=` and `token=` lines, mode 600) and, when the server has `NIB_TABLET_BUNDLE`,
+unpacks the bundle into `/home/root/nib` first. nib reads the account file at startup, and again when Settings > Sync &
+account opens while it is signed out. `/api/install/{secret}` is
+plain axum (`install.rs`), not in the spec: it serves shell, and a used or expired link gets a 404 whose body is
+`exit 1`.
+
+## Changing the API or the schema
+
+- **Migrations**: add `crates/nib-server/migrations/NNNN_name.sql`; never edit one that has been applied anywhere.
+  `sqlx migrate run` (from `crates/nib-server`) applies them to your `DATABASE_URL`; the server also applies them at
+  startup.
+- **Queries** use sqlx's `query!` macros, which check each query against the database at compile time. With
+  `DATABASE_URL` set they ask that database, so it must be migrated (a fresh, empty one fails the build: set
+  `SQLX_OFFLINE=true` to build against `.sqlx/` anyway). Without it they use the saved descriptions in `.sqlx/`, so
+  the workspace builds without Postgres. After changing a query or the schema, refresh `.sqlx/` and commit it:
+  `cargo sqlx prepare --workspace -- -p nib-server -p nib-e2e`. A plain `--workspace` also checks nib-tablet, which
+  needs `scripts\win-cargo` on Windows.
+- **Endpoints**: register the handler in `build()` in `lib.rs`, add it to `PUBLIC` if it needs no token, then
+  regenerate the spec, which the client is built from: `cargo run -p nib-server --bin export-openapi`.
+  `openapi/` is gitignored, so do this once after checking out.
+
+## Tests
+
+`cargo test -p nib-server` has unit tests that need no database. `cargo test -p nib-e2e` needs `docker compose up -d`
+and `DATABASE_URL`: each `#[sqlx::test]` gets a fresh database with the migrations applied, starts the server on a free
+port, and drives it through `nib-client`.
+
+## Not done yet
+
+- The tablet finds no server by itself: no mDNS. The address is typed once or comes from a setup command.
+- The web UI keeps its token in a cookie that page scripts can read (it sends it as a bearer header). Moving to an
+  httpOnly cookie set by the Nuxt server would protect it from injected scripts.
+- No limit on password attempts.
+- No way to change a password, name or role except removing and adding the user.
+- The `/notebooks` endpoints are the original in-memory placeholders: not in Postgres, and they need no sign-in.
+- Postgres over TLS: sqlx is built without TLS, which suits a database inside the cluster. A managed database that
+  insists on TLS needs sqlx's `tls-rustls` feature.
+
+## Deploying
+
+Two images and a Helm chart. The chart has no Postgres: bring your own and give it the connection string.
+
+```sh
+docker build -f crates/nib-server/Dockerfile -t <registry>/nib-server:<tag> .   # from the repository root
+docker build -t <registry>/nib-web:<tag> web
+helm install nib deploy/helm/nib \
+  --set server.image.repository=<registry>/nib-server --set web.image.repository=<registry>/nib-web \
+  --set server.image.tag=<tag> --set web.image.tag=<tag> \
+  --set server.database.existingSecret=<secret with DATABASE_URL> \
+  --set ingress.host=nib.example.com --set 'ingress.tls[0].secretName=nib-tls'
+```
+
+- **Images**: `values.yaml` has placeholder repositories (`registry.example.com/nib/...`); the tags default to the
+  chart's `appVersion`. nib-server's image is distroless (no shell), runs as `nonroot` and checks its queries against
+  `.sqlx/`, so the build needs no database. The web image is the self-contained Nuxt build on `node:24-slim`, run as
+  `node`. Both run with a read-only root filesystem and no capabilities.
+- **Routing**: one ingress for one host. `/api` goes to nib-server unchanged, everything else to the web UI. The web
+  UI's server-side rendering calls nib-server through its Service (`NUXT_API_URL`), not through the ingress.
+- **Database**: `server.database.url` (the chart keeps it in a Secret) or `server.database.existingSecret` (and
+  `existingSecretKey`, default `DATABASE_URL`). The chart refuses to render with neither. Migrations run when the
+  server starts; a Postgres advisory lock keeps replicas from racing.
+- **PUBLIC_URL** comes from `publicUrl`, or `https://<ingress.host>` (`http://` without `ingress.tls`).
+- **First admin**: `kubectl exec -i deploy/nib-server -- nib-server add-user you@example.com "Your Name" --admin`, with
+  the password on stdin. The chart's notes print the exact command.
+- **Probes**: nib-server on `/api/health`, the web UI on `/login`.
+- **Watch out**: `/api/*` belongs to nib-server, so nothing in the web UI may serve under it. Nuxt Icon's endpoint is
+  moved to `/_nuxt_icon` for this reason (`nuxt.config.ts`).

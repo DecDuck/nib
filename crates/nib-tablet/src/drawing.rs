@@ -505,7 +505,7 @@ impl Drawing {
             self.tool = Some(Tool::Pen(tip));
             self.heading = Heading { at, doubled: (0.0, 0.0) };
             let area = self.ink.begin_stroke(Pt { x: p.0, y: p.1, r: tip.radius(p.2) }, tip.color, tip.brush.highlight);
-            self.wet(area, panel, stride, out);
+            self.wet_tail(area, panel, stride, out);
         }
     }
 
@@ -529,7 +529,7 @@ impl Drawing {
                 None => tip.radius(p.2),
             };
             let area = self.ink.extend(Pt { x: p.0, y: p.1, r });
-            return self.wet(area, panel, stride, out);
+            return self.wet_tail(area, panel, stride, out);
         }
         if matches!(self.tool, Some(Tool::Drag { .. })) {
             return self.drag(at);
@@ -670,18 +670,25 @@ impl Drawing {
         }
     }
 
-    /// Draw new ink or overlay in `area` straight into the panel, pushed fast.
-    /// A highlighter is translucent, so painting one again over itself would
-    /// darken it: where there is one, the area is redrawn from the UI
-    /// underneath instead (whatever the tool).
+    /// Redraw `area` (ink and overlays over the UI) and push it fast: an
+    /// overlay tool's trail or lasso grew.
     fn wet(&self, area: DirtyRect, panel: &mut [Bgrx], stride: usize, out: &mut Vec<Update>) {
         for piece in self.inkable(area) {
-            if self.ink.highlights_in(piece) {
-                self.compose(panel, stride, piece);
-            } else {
-                self.ink.paint(panel, stride, piece);
-                self.paint_overlay(panel, stride, piece);
-            }
+            self.compose(panel, stride, piece);
+            out.push((piece, Refresh::Fast));
+        }
+    }
+
+    /// The pen stroke grew by `area`: draw just its new segment onto the
+    /// panel and push it fast. The cost stays the same however much ink the
+    /// page has. Where a higher layer's ink is in the way, the area is
+    /// redrawn whole instead, so the new ink goes under it.
+    fn wet_tail(&self, area: DirtyRect, panel: &mut [Bgrx], stride: usize, out: &mut Vec<Update>) {
+        if self.ink.ink_above(area) {
+            return self.wet(area, panel, stride, out);
+        }
+        for piece in self.inkable(area) {
+            self.ink.paint_tail(panel, stride, piece);
             out.push((piece, Refresh::Fast));
         }
     }
@@ -706,6 +713,57 @@ mod tests {
         let mut d = Drawing::new(S as u32, S as u32);
         d.set_canvas(DirtyRect::new(10, 10, 80, 80));
         (d, vec![Bgrx::WHITE; S * S])
+    }
+
+    /// A full panel-sized page of handwriting: 40 lines of 12 cursive words,
+    /// each a 200-point stroke.
+    fn full_page() -> (Drawing, Vec<Bgrx>) {
+        let (w, h) = (1620usize, 2160usize);
+        let mut d = Drawing::new(w as u32, h as u32);
+        d.set_canvas(DirtyRect::new(0, 0, w as u32, h as u32));
+        let mut strokes = Vec::new();
+        for line in 0..40 {
+            for word in 0..12 {
+                let (x0, y0) = (60.0 + word as f32 * 125.0, 80.0 + line as f32 * 50.0);
+                let pts = (0..200)
+                    .map(|i| {
+                        let t = i as f32 / 200.0;
+                        Pt { x: x0 + t * 110.0 + 8.0 * (t * 40.0).cos(), y: y0 + 14.0 * (t * 40.0).sin(), r: 2.5 }
+                    })
+                    .collect();
+                strokes.push(StrokeData { color: INK_BLACK, pts, layer: 0, highlight: false });
+            }
+        }
+        d.load(&strokes, &[Layer::default()], 0, (0.0, 0.0), None);
+        (d, vec![Bgrx::WHITE; w * h])
+    }
+
+    /// Time a long stroke written across a full page (run with --ignored
+    /// --nocapture; build with --release to judge the device, ~5x slower).
+    #[test]
+    #[ignore]
+    fn bench_writing_on_a_full_page() {
+        let (mut d, mut px) = full_page();
+        // NIB_BENCH_INK=<file.ink>: a real notebook instead.
+        if let Ok(path) = std::env::var("NIB_BENCH_INK") {
+            let nb = crate::apps::notebook::decode(&std::fs::read(path).unwrap()).unwrap();
+            let pts: usize = nb.strokes.iter().map(|s| s.pts.len()).sum();
+            eprintln!("{} strokes, {pts} points", nb.strokes.len());
+            d.load(&nb.strokes, &nb.layers, nb.current_layer, (0.0, 0.0), None);
+        }
+        let mut out = Vec::new();
+        let n = 600;
+        let t = Instant::now();
+        d.pen_down((100.0, 1000.0, 0.5), Tip::pen(INK_BLACK), false, &mut px, 1620, &mut out);
+        for i in 1..n {
+            let t = i as f32 / n as f32;
+            d.pen_move((100.0 + t * 1400.0 + 10.0 * (t * 120.0).cos(), 1000.0 + 20.0 * (t * 120.0).sin(), 0.5), &mut px, 1620, &mut out);
+        }
+        let el = t.elapsed();
+        eprintln!("{n} pen moves: {el:?} ({:?} each)", el / n);
+        let t = Instant::now();
+        d.compose(&mut px, 1620, DirtyRect::new(0, 0, 1620, 2160));
+        eprintln!("full repaint: {:?}", t.elapsed());
     }
 
     #[test]

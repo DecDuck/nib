@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update device_codes set user_id = $1\n         where user_code = $2 and user_id is null and expires_at > now()\n         returning label",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "label",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_codes",
+            "name": "label"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4d1cff0f824a239e68a02311ef8e1c96b7aa8082c0d9f2b5bd4ea4865708cb8e"
+}

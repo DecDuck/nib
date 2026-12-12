@@ -1,0 +1,19 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+
+/* Inter, as on the tablet. */
+@theme static {
+  --font-sans: 'Inter', sans-serif;
+  --color-brand: #d84315;
+}
+
+/* Black on white with nearly square corners, like the tablet's chrome.
+   Colour is for the brand mark only. */
+:root {
+  --ui-primary: var(--ui-color-neutral-950);
+  --ui-radius: 0.125rem;
+}
+
+.dark {
+  --ui-primary: var(--ui-color-neutral-50);
+}

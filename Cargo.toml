@@ -28,10 +28,13 @@ strip = "symbols"
 debug = false
 
 [workspace.dependencies]
+argon2 = "0.6"
 axum = { version = "0.8", features = ["json"] }
+base64 = "0.23"
 bytemuck = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
+getrandom = "0.4"
 minifb = "0.29"
 oasgen = { version = "0.25", features = ["axum", "chrono", "uuid"] }
 prettyplease = "0.3"
@@ -40,9 +43,12 @@ progenitor-client = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 # Software renderer only: no winit/femtovg. Text via system fonts; paths for vector icons.
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts", "software-renderer-path"] }
 slint-build = "1.19"
+# Postgres only, checked at compile time against `.sqlx` (or a live DATABASE_URL).
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "uuid", "chrono"] }
 syn = "3"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["serde", "v4"] }

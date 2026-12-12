@@ -1,0 +1,147 @@
+// The tablet's account on a nib server: Settings > Sync & account, and the
+// server address dialog. State lives in `Account` (data.slint), driven by
+// src/cloud_ui.rs.
+import { Theme } from "theme.slint";
+import { Account } from "data.slint";
+import { Card, TextButton, TextField } from "widgets.slint";
+import { Keyboard } from "keyboard.slint";
+
+/// A labelled line with an optional action on the right.
+component Line inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> action;
+    callback action-clicked();
+    height: Theme.row-detail;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.title; font-size: Theme.font-body; overflow: elide; }
+            if root.detail != "": Text { text: root.detail; font-size: Theme.font-small; color: Theme.muted; overflow: elide; }
+        }
+        if root.action != "": VerticalLayout {
+            alignment: center;
+            TextButton { text: root.action; clicked => { root.action-clicked(); } }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+}
+
+component Note inherits Text {
+    font-size: Theme.font-small;
+    color: Theme.muted;
+    wrap: word-wrap;
+}
+
+/// Settings > Sync & account.
+export component AccountPane inherits VerticalLayout {
+    alignment: start;
+    spacing: 12px;
+
+    if Account.state == "signed-in": VerticalLayout {
+        alignment: start;
+        spacing: 12px;
+        VerticalLayout {
+            Line { title: Account.name; detail: Account.email; }
+            Line {
+                title: "Server";
+                detail: Account.offline ? Account.server + " · can't reach it right now" : Account.server;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Sign out"; clicked => { Account.sign-out(); } }
+        }
+    }
+
+    if Account.state == "signed-out": VerticalLayout {
+        alignment: start;
+        spacing: 12px;
+        Line {
+            title: "Server";
+            detail: Account.server == "" ? "Not set" : Account.server;
+            action: Account.server == "" ? "Set" : "Change";
+            action-clicked => { Account.edit-server(); }
+        }
+        if Account.message != "": Text { text: Account.message; font-size: Theme.font-body; wrap: word-wrap; }
+        Note { text: "Sign in to your nib server. You confirm it on your phone or computer: nothing to type here."; }
+        HorizontalLayout {
+            alignment: start;
+            TextButton {
+                text: "Sign in";
+                icon: "cloud";
+                clicked => {
+                    if Account.server == "" { Account.edit-server(); } else { Account.sign-in(); }
+                }
+            }
+        }
+        Note { text: "Setting up a new tablet? On a computer, sign in to the server's website, choose Sign in a device, and follow Set up over USB."; }
+    }
+
+    if Account.state == "waiting": VerticalLayout {
+        alignment: start;
+        spacing: 12px;
+        Text { text: "Asking " + Account.server + " for a code…"; font-size: Theme.font-body; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Cancel"; clicked => { Account.cancel(); } }
+        }
+    }
+
+    // No countdown or "waiting" animation: each would repaint the screen.
+    if Account.state == "code": VerticalLayout {
+        alignment: start;
+        spacing: 10px;
+        Text { text: "On your phone or computer, open"; font-size: Theme.font-body; }
+        Text { text: Account.link; font-size: Theme.font-title; font-weight: 800; wrap: word-wrap; }
+        Text { text: "and enter this code:"; font-size: Theme.font-body; }
+        Text { text: Account.code; font-size: 52px; font-weight: 800; letter-spacing: 4px; }
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Image {
+                source: Account.qr;
+                width: Account.qr-size;
+                height: Account.qr-size;
+                image-rendering: pixelated;
+            }
+            VerticalLayout {
+                alignment: center;
+                Note { text: "Or scan this with your phone's camera: the code is filled in for you."; width: 220px; }
+            }
+        }
+        Note { text: "This tablet signs in as soon as you confirm. The code works for 10 minutes."; }
+        HorizontalLayout {
+            alignment: start;
+            TextButton { text: "Cancel"; clicked => { Account.cancel(); } }
+        }
+    }
+}
+
+/// The server's address: field, keyboard, Cancel / Continue.
+export component AccountServer inherits Card {
+    in property <length> available-width;
+    width: root.available-width;
+    height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        padding: Theme.pad;
+        spacing: 10px;
+        Text { text: "Server address"; font-size: Theme.font-title; font-weight: 800; }
+        Note { text: "Just the name is enough, like nib.example.com: https is added for you."; }
+        TextField { text: Account.server-text; placeholder: "nib.example.com"; }
+        Keyboard { key(k) => { Account.key(k); } }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: end;
+            TextButton { text: "Cancel"; clicked => { Account.edit-open = false; } }
+            TextButton {
+                text: "Continue";
+                icon: "cloud";
+                clicked => { Account.save-server(); }
+            }
+        }
+    }
+}

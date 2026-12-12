@@ -26,6 +26,8 @@ use slint::{ComponentHandle as _, Global as _};
 
 pub use file::{NOTEBOOK_EXT, Notebook, Template};
 #[cfg(test)]
+pub(crate) use file::decode;
+#[cfg(test)]
 pub(crate) use run::ink_color;
 
 use crate::app::{AppWindow, NotebookUi};

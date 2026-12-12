@@ -318,6 +318,31 @@ fn screenshots() {
     net.set_join_open(false);
     ui.set_settings_section(6);
     shot("06c-file-types", vec![]);
+    // Sync & account: no server yet, then a code to confirm, then signed in.
+    ui.set_settings_section(7);
+    shot("06d-account", vec![]);
+    let account = app::Account::get(ui);
+    account.invoke_edit_server();
+    for k in ["n", "i", "b", ".", "e", "x", "a", "m", "p", "l", "e", ".", "c", "o", "m"] {
+        account.invoke_key(k.into());
+    }
+    shot("06e-account-server", vec![]);
+    account.set_edit_open(false);
+    // Staged from here on: the tick would put back the real (signed-out) state.
+    host.account_timer.stop();
+    let link = "https://nib.example.com/link?code=BCDF-GHJK";
+    let (qr, side) = crate::cloud_ui::qr_image(link).unwrap();
+    account.set_server("nib.example.com".into());
+    account.set_link("nib.example.com/link".into());
+    account.set_code("BCDF-GHJK".into());
+    account.set_qr(qr);
+    account.set_qr_size(side as f32 / 2.0);
+    account.set_state("code".into());
+    shot("06f-account-code", vec![]);
+    account.set_name("Ada Lovelace".into());
+    account.set_email("ada@example.com".into());
+    account.set_state("signed-in".into());
+    shot("06g-account-signed-in", vec![]);
     let notebook = |name: &str| app::Entry { id: "notebook".into(), name: name.into(), icon: "notebook".into(), kind: "app".into() };
     let nb = NotebookUi::get(ui);
     ui.invoke_open(notebook("Daily notes"));

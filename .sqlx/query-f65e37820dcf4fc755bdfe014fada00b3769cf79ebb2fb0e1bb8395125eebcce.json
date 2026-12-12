@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from device_codes where expires_at < now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f65e37820dcf4fc755bdfe014fada00b3769cf79ebb2fb0e1bb8395125eebcce"
+}

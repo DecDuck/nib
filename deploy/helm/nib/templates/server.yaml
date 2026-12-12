@@ -1,0 +1,89 @@
+{{- $sel := dict "ctx" $ "component" "server" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nib.fullname" . }}-server
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: {{ .Values.server.replicas }}
+  selector:
+    matchLabels:
+      {{- include "nib.selectorLabels" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nib.selectorLabels" $sel | nindent 8 }}
+      annotations:
+        # Restart when the connection string changes.
+        checksum/database: {{ .Values.server.database | toJson | sha256sum }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        # distroless's nonroot user.
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: server
+          image: {{ include "nib.image" (dict "ctx" $ "image" .Values.server.image) }}
+          imagePullPolicy: {{ .Values.server.image.pullPolicy }}
+          securityContext:
+            {{- include "nib.securityContext" . | nindent 12 }}
+          env:
+            - name: BIND_ADDR
+              value: "0.0.0.0:3000"
+            - name: PUBLIC_URL
+              value: {{ include "nib.publicUrl" . | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "nib.databaseSecret" . }}
+                  key: {{ .Values.server.database.existingSecretKey }}
+            {{- with .Values.server.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nib.fullname" . }}-server
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  selector:
+    {{- include "nib.selectorLabels" $sel | nindent 4 }}
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

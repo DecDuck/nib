@@ -1,0 +1,7 @@
+apiVersion: v2
+name: nib
+description: The cloud side of nib - nib-server (the API) and its web UI. Postgres is not included.
+type: application
+version: 0.1.0
+# The default image tag for both components.
+appVersion: "0.1.0"

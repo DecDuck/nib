@@ -27,6 +27,17 @@ libc = { version = "0.2", optional = true }
 mupdf = { version = "0.8", optional = true, default-features = false, features = ["html", "epub", "img", "base14-fonts"] }
 # Inflates EPUB (zip) entries for covers (epub.rs).
 miniz_oxide = { version = "0.8", optional = true }
+# The account on a nib server (cloud.rs): the generated API client, on a
+# single-threaded runtime of its own so the UI and ink never wait on it.
+nib-client = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["rt", "time"] }
+# TLS through rustls with ring (cross-compiles with just a C compiler) and the
+# Mozilla roots built in, so no system certificate store is needed.
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+# The QR code shown with a sign-in code.
+qrcode = { version = "0.14", default-features = false }
 
 [build-dependencies]
 slint-build = { workspace = true }

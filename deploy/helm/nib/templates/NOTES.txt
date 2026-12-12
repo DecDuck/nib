@@ -1,0 +1,9 @@
+nib is at {{ include "nib.publicUrl" . }}
+{{- if not .Values.ingress.enabled }}
+The ingress is disabled: route /api to the {{ include "nib.fullname" . }}-server service and / to {{ include "nib.fullname" . }}-web yourself.
+{{- end }}
+
+Make the first admin (the password is read from stdin):
+
+  kubectl exec -i -n {{ .Release.Namespace }} deploy/{{ include "nib.fullname" . }}-server -- \
+    nib-server add-user you@example.com "Your Name" --admin

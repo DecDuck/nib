@@ -17,7 +17,7 @@
 4. Each dirty rect goes through `refresh::split`: it is cut into 32 px cells, and only the cells holding colour (a pixel whose
    channel spread is over 24) go out as `Refresh::Color`; the rest are `Refresh::Mono`. One coloured mark (the brand, a preview)
    must not send a whole page through the slow colour waveform.
-5. Live ink goes out first, alone (`Refresh::Fast`, mode 0). The rest of the frame goes out through `Display::present_all`
+5. Live ink goes out first, alone (`Refresh::Fast`, mode 0), at most once per `INK_FRAME` (20 ms). The rest of the frame goes out through `Display::present_all`
    as **one** update: on the device a single `quill_swap_regions` with a mode per rectangle (`Color` → mode 4,
    `Mono` → mode 3), as the stock UI does, so the panel doesn't run several updates one after the other.
    Drag and scroll frames are `Refresh::Scroll`: mode 2 (Animation), or `NIB_SCROLL_MODE`.
@@ -96,7 +96,8 @@ The e-ink design rules are in `AGENTS.md`.
 | `home.slint` | Date header, a sideways-scrolling row of app tiles, and the file explorer (grid or list) |
 | `files.slint` | `FileBrowser` (thumbnail grid or list, scrolls vertically; pick marks while selecting) and `FilesPage` (header for browsing, selecting and the Trash; the action bar) |
 | `manage.slint` | File management: the `Dropdown` (+ and sort menus), `NameDialog` (new folder, rename; on-screen keyboard), `MovePicker`, `ConfirmDialog`, `ActionBar` |
-| `settings.slint` | Two panes: categories on the left, details on the right. Only Wi-Fi, display and light, battery and About have content |
+| `settings.slint` | Two panes: categories on the left, details on the right. Wi-Fi, display and light, battery, file types, Sync & account and About have content |
+| `account.slint` | Settings > Sync & account (`AccountPane`: signed out, waiting, the code with its QR code, signed in) and the server address dialog (`AccountServer`) |
 | `apps/notebook/notebook.slint` | The notebook app: its state in the `NotebookUi` global, the page as the shell places it (`NotebookApp`), and its template picker (`NotebookOverlays`). The page is a full-screen sheet with ruled lines for the Ruled template. Tools are a one-cell strip in the top right. Collapsed, it is three cells: the current tool and colour, the move toggle, and the current layer's number (which opens the layer flyout). Open, its cells are: collapse, move, layer, brush, size, colour, eraser and exit. Layer, brush, size and colour open a flyout joined to the left of their cell. The brush flyout also has Select strokes and Select area. The size flyout has three presets and a button for the size dialog (log slider 5–5000 %, − / +, number pad). Exposes the canvas geometry and the two ink holes |
 | `apps/notebook/reader.slint` | Reader menu for a document: two thin bars on the screen edges (top: Home, title; bottom: ‹ N / M ›, Aa, pen, sliders), the dropups above the bottom bar's buttons (go to page, font size, the progress line) and the font-size warning |
 | `apps/notebook/templates.slint` | The "New notebook" picker: Blank (A4), Ruled (A4, 8 mm) and Infinite |
@@ -239,9 +240,16 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   use the scroll waveform (mode 2). When the finger lifts, one refresh settles the area: quality for lists, and a flashing
   full refresh after the notebook page scrolled or panned, which clears the ghosting.
   The pen only ever inks, and only inside the canvas.
-- Wet ink: segments are rasterised straight into the panel in black and pushed with `MonoFast`
-  (mode 0), merged into one rect per loop turn. Dry ink: 750 ms after pen-up, strokes take the selected
-  colour and their area is refreshed with a quality/colour waveform.
+- Wet ink: each pen sample draws only the stroke's newest segment (`Ink::paint_tail`), hard-edged, straight into
+  the panel, so its cost doesn't grow with the ink on the page (where a higher layer's ink is in the way, the area
+  is recomposed instead). It goes out with `MonoFast` (mode 0), but at most once per 20 ms (`INK_FRAME` in
+  `event_loop.rs`, `NIB_INK_FRAME_MS` to tune): the pen reports a few hundred samples a second, and sent one
+  swap each, every tiny overlapping update waited for the last on the glass and the ink fell further and further
+  behind the tip. The first sample after a pause goes out at once.
+- Dry ink: 750 ms after pen-up, strokes are redrawn anti-aliased in their colour (each stroke one coverage mask,
+  blended once: a pixel-wide ramp at the edge) and their area gets a quality/colour refresh. Discs are spaced a
+  third of the radius apart along the stroke, not one per pen sample (samples are ~0.5 px apart). Pen samples
+  are already smooth (sub-pixel jitter), so positions are not filtered: that would only add lag.
 - Strokes live in an ink layer composited over Slint's own buffer (`drawing.rs`), so UI repaints
   and the eraser never lose or corrupt ink.
 - Default colour is black. Brushes: ballpoint, fineliner, marker, pencil, calligraphy and highlighter. Calligraphy is a
@@ -249,8 +257,9 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
 - The highlighter is a translucent tint, not ink: each stroke is rasterised as one coverage mask and multiplies
   what is under it by its colour lightened to 50 % (`HIGHLIGHT_ALPHA` in `ink.rs`), so text under it stays black and
   a stroke never darkens where it crosses itself (two strokes do). Wet, it is a black 1-in-4 stipple (a light tint
-  would be white in the 1-bit fast refresh); it dries to the tint. Because it isn't idempotent, live ink over a
-  highlight is drawn by recomposing the area from the UI shadow (`Ink::highlights_in`), not painted on top.
+  would be white in the 1-bit fast refresh); it dries to the tint. Live ink only ever adds its newest segment
+  (the stipple is on a fixed grid, so drawing it twice is harmless); anything that redraws existing ink
+  recomposes the area from the UI shadow first, as the tint and anti-aliased edges are not idempotent.
 - The eraser (strip cell or the pen's back end) works on the current layer. While the pen is down it only leaves
   a stippled trail (fast waveform) over what it will erase. The trail is a disc of 24 px radius at 100 %, scaled
   by the size (6–240 px). On pen-up everything under the trail is cut out, and the area gets one quality refresh
@@ -293,6 +302,15 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   while Settings > Wi-Fi is open. Simulator: a fake whose secure networks all use the password `password`.
   Read-only check on the device: `cargo build -p nib-system --features networkmanager --example wifi-status`.
   Careful when deploying over Wi-Fi: switching the radio off or joining another network drops the SSH link.
+- Sync & account (`cloud.rs`, UI glue in `cloud_ui.rs`, state in the `Account` global): signs the tablet in to a
+  nib server (`docs/server.md`) with a code confirmed on a phone or computer. The pane shows the code, the address and a
+  QR code of the address with the code in it, drawn at whole panel pixels per module. No countdown: the code just
+  expires and the pane says so. The account (server, device token, name, email) is `data/.account`, `key=value` lines,
+  mode 600. A setup command from the server's web UI can write it over USB, so nothing is typed on the tablet; nib
+  reads it at startup and again when the pane opens while signed out. HTTP runs on its own thread ("nib-cloud", a current-thread tokio runtime) through `nib-client`,
+  and the UI timer (500 ms) drains its outcomes, so the UI never waits on the network. TLS is rustls with the `ring`
+  provider (aws-lc-rs needs cmake and more to cross-compile) and webpki-roots, so it doesn't depend on the device's CA
+  store. A 401 signs the tablet out; an unreachable server keeps the account and says so.
 - See `docs/system-apis.md` for the full device survey (Wi-Fi, sensors, pen battery, …).
 
 ## Open items / unverified on hardware
@@ -301,6 +319,7 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
 - Notebooks have one page each.
 - Reader: the home screen's Reader tile is still a placeholder (documents open from the file browser).
   Previews aren't kept on disk, so they render again after a restart.
+- Sync & account has only run in the simulator and the screenshots.
 - Wi-Fi join, disconnect and forget have only run against the fake; state and the network list are checked on
   the device (2026-12-10).
 - Sleep: the early wake-up (refused suspend) is diagnosed from the device journal (2026-12-10); the fix (wait for

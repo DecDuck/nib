@@ -5,6 +5,14 @@
 //! Strokes live on layers (0 = bottom). Hidden layers are not painted. The
 //! eraser and the selection only touch the current layer, and only while it
 //! is visible.
+//!
+//! Dry strokes are anti-aliased: each is rasterised into a coverage mask
+//! (a disc per step along it, the most any disc covers a pixel) and blended
+//! once, so the edges are smooth and overlapping discs don't darken them.
+//! Wet strokes are hard-edged: the fast waveform that shows them is 1-bit,
+//! and only their newest segment is drawn as the pen moves.
+
+use std::cell::RefCell;
 
 use crate::geom::DirtyRect;
 use crate::pixel::Bgrx;
@@ -131,23 +139,42 @@ impl Ink {
         seg
     }
 
-    /// Dry every wet stroke. Returns the area that changed colour.
-    ///
-    /// Strokes that already look final while wet (grey/black ink drawn in its
-    /// own colour) are not included: the fast waveform shows them correctly,
-    /// and a quality refresh would only flash.
+    /// Dry every wet stroke. Returns the area to repaint: dry ink is
+    /// anti-aliased (and highlighters tinted), wet ink is not.
     pub fn dry(&mut self) -> DirtyRect {
-        let style = self.wet_style;
         let mut area = DirtyRect::default();
         for s in self.strokes.iter_mut().filter(|s| s.wet) {
             s.wet = false;
-            // A wet highlighter is a stipple, never its final tint.
-            let looks_final = style == WetStyle::Color && !s.color.is_chromatic() && !s.highlight;
-            if !looks_final {
-                area = area.union(s.bbox);
-            }
+            area = area.union(s.bbox);
         }
         area
+    }
+
+    /// Draw the newest segment of the stroke being drawn (wet), clipped to
+    /// `clip`: what [`extend`](Self::extend) added, without repainting
+    /// anything else.
+    pub fn paint_tail(&self, px: &mut [Bgrx], stride: usize, clip: DirtyRect) {
+        let Some(s) = self.strokes.last().filter(|s| s.wet) else { return };
+        let tail = &s.pts[s.pts.len().saturating_sub(2)..];
+        if s.highlight {
+            // The wet stipple is on a fixed grid: drawing it again is harmless.
+            highlight(px, stride, clip.intersect(bbox_of(tail)), tail, s.color, true);
+        } else {
+            polyline(px, stride, clip, tail, self.wet_color(s));
+        }
+    }
+
+    /// Whether visible ink on a layer above the current one overlaps `area`
+    /// (new ink drawn straight onto the panel would cover it).
+    pub fn ink_above(&self, area: DirtyRect) -> bool {
+        self.strokes.iter().any(|s| s.layer as usize > self.current && self.visible(s.layer) && !s.bbox.intersect(area).is_empty())
+    }
+
+    fn wet_color(&self, s: &Stroke) -> Bgrx {
+        match self.wet_style {
+            WetStyle::Black => BLACK,
+            WetStyle::Color => s.color,
+        }
     }
 
     // ---- layers ----
@@ -406,30 +433,22 @@ impl Ink {
         }
     }
 
-    /// Whether a visible highlighter stroke overlaps `area` (painting over it
-    /// again would darken it: the area must be redrawn from what is under it).
-    pub fn highlights_in(&self, area: DirtyRect) -> bool {
-        self.strokes.iter().any(|s| s.highlight && self.visible(s.layer) && !s.bbox.intersect(area).is_empty())
-    }
-
     /// Draw every visible stroke that overlaps `clip`, clipped to it, bottom
-    /// layer first.
+    /// layer first. Meant for pixels without ink on them yet (the UI under
+    /// it): anti-aliased edges blend with what is there.
     pub fn paint(&self, px: &mut [Bgrx], stride: usize, clip: DirtyRect) {
-        let top = self.strokes.iter().map(|s| s.layer).max().unwrap_or(0);
-        for layer in 0..=top {
-            if !self.visible(layer) {
-                continue;
-            }
-            for s in self.strokes.iter().filter(|s| s.layer == layer && !s.bbox.intersect(clip).is_empty()) {
-                if s.highlight {
-                    highlight(px, stride, clip.intersect(s.bbox), &s.pts, s.color, s.wet);
-                    continue;
-                }
-                let color = match (s.wet, self.wet_style) {
-                    (true, WetStyle::Black) => BLACK,
-                    _ => s.color,
-                };
-                polyline(px, stride, clip, &s.pts, color);
+        let mut hits: Vec<&Stroke> =
+            self.strokes.iter().filter(|s| self.visible(s.layer) && !s.bbox.intersect(clip).is_empty()).collect();
+        // Stable: strokes keep their order within a layer.
+        hits.sort_by_key(|s| s.layer);
+        for s in hits {
+            let area = clip.intersect(s.bbox);
+            if s.highlight {
+                highlight(px, stride, area, &s.pts, s.color, s.wet);
+            } else if s.wet {
+                polyline(px, stride, clip, &s.pts, self.wet_color(s));
+            } else {
+                smooth(px, stride, area, &s.pts, s.color);
             }
         }
     }
@@ -479,9 +498,67 @@ pub fn point_in_polygon(p: (f32, f32), poly: &[(f32, f32)]) -> bool {
     inside
 }
 
-/// A stroke: a disc at the first point, then [`segment`]s.
+/// A stroke: a disc at the first point, then [`segment`]s. Hard-edged.
 pub fn polyline(px: &mut [Bgrx], stride: usize, clip: DirtyRect, pts: &[Pt], color: Bgrx) {
-    trace(pts, |p| stamp(px, stride, clip, p, color));
+    trace(pts, clip, |p| stamp(px, stride, clip, p, color));
+}
+
+thread_local! {
+    /// Coverage mask reused by [`smooth`].
+    static COVERAGE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An anti-aliased stroke in `area`: each pixel takes the most any of its
+/// discs covers it (a pixel-wide ramp at the edge), then is blended toward
+/// `color` once.
+fn smooth(px: &mut [Bgrx], stride: usize, area: DirtyRect, pts: &[Pt], color: Bgrx) {
+    if area.is_empty() {
+        return;
+    }
+    let (w, h) = (area.w as usize, area.h as usize);
+    COVERAGE.with_borrow_mut(|cover| {
+        cover.clear();
+        cover.resize(w * h, 0);
+        trace(pts, area, |p| {
+            let outer = p.r + 0.5;
+            // Within this, a pixel is fully covered.
+            let inner = (p.r - 0.5).max(0.0);
+            let b = bounds(p).intersect(area);
+            for y in b.y..b.bottom() {
+                let dy = y as f32 + 0.5 - p.y;
+                let reach = outer * outer - dy * dy;
+                if reach <= 0.0 {
+                    continue;
+                }
+                let half = reach.sqrt();
+                // Clamped before the cast: ink left of x = 0 goes negative.
+                let span = |v: f32| (v as i64).clamp(b.x as i64, b.right() as i64) as u32;
+                let (x0, x1) = (span((p.x - half).floor()), span((p.x + half).ceil()));
+                let row = (y - area.y) as usize * w;
+                for x in x0..x1 {
+                    let dx = x as f32 + 0.5 - p.x;
+                    let d2 = dx * dx + dy * dy;
+                    let c = if d2 <= inner * inner { 255 } else { ((outer - d2.sqrt()).clamp(0.0, 1.0) * 255.0) as u8 };
+                    let cell = &mut cover[row + (x - area.x) as usize];
+                    *cell = (*cell).max(c);
+                }
+            }
+        });
+        let mix = |d: u8, c: u8, a: u32| ((d as u32 * (255 - a) + c as u32 * a + 127) / 255) as u8;
+        for dy in 0..h {
+            let y = area.y as usize + dy;
+            let row = &cover[dy * w..][..w];
+            for (dx, &a) in row.iter().enumerate().filter(|(_, a)| **a > 0) {
+                let Some(d) = px.get_mut(y * stride + area.x as usize + dx) else { continue };
+                *d = if a == 255 {
+                    color
+                } else {
+                    let a = a as u32;
+                    Bgrx::new(mix(d.r, color.r, a), mix(d.g, color.g, a), mix(d.b, color.b, a))
+                };
+            }
+        }
+    });
 }
 
 /// One segment of a line, `a → b` (overlays: the selection frame).
@@ -489,21 +566,39 @@ pub fn segment(px: &mut [Bgrx], stride: usize, clip: DirtyRect, a: Pt, b: Pt, co
     polyline(px, stride, clip, &[a, b], color);
 }
 
-/// Every disc a stroke is made of: one at the first point, then discs along
-/// each segment close enough together to leave no gaps.
-fn trace(pts: &[Pt], mut disc: impl FnMut(Pt)) {
-    if let Some(&p) = pts.first() {
-        disc(p);
-    }
+/// Every disc a stroke is made of that may touch `clip`: discs evenly
+/// spaced along it (a third of the radius apart, so the edge doesn't
+/// scallop), from the first point to the last. The pen samples far closer
+/// than that, so this is not one disc per point. Segments clear of `clip`
+/// are skipped.
+fn trace(pts: &[Pt], clip: DirtyRect, mut disc: impl FnMut(Pt)) {
+    let Some(&first) = pts.first() else { return };
+    disc(first);
+    // Distance travelled since the last disc; `None` after skipped segments
+    // (the next one starts with a disc of its own).
+    let mut carry = Some(0.0f32);
     for pair in pts.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
-        let step = (a.r.min(b.r) * 0.5).max(0.5);
-        let n = (len / step).ceil().max(1.0) as u32;
-        for i in 1..=n {
-            let t = i as f32 / n as f32;
-            disc(Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, r: a.r + (b.r - a.r) * t });
+        if bounds(a).union(bounds(b)).intersect(clip).is_empty() {
+            carry = None;
+            continue;
         }
+        let since = carry.unwrap_or_else(|| {
+            disc(a);
+            0.0
+        });
+        let len = (b.x - a.x).hypot(b.y - a.y);
+        let step = (a.r.min(b.r) * 0.35).max(0.5);
+        let mut at = step - since;
+        while at <= len {
+            let t = at / len;
+            disc(Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, r: a.r + (b.r - a.r) * t });
+            at += step;
+        }
+        carry = Some(len - (at - step));
+    }
+    if pts.len() > 1 && carry.is_some_and(|c| c > 0.0) {
+        disc(pts[pts.len() - 1]);
     }
 }
 
@@ -518,7 +613,7 @@ fn highlight(px: &mut [Bgrx], stride: usize, area: DirtyRect, pts: &[Pt], color:
     }
     let (w, h) = (area.w as usize, area.h as usize);
     let mut covered = vec![false; w * h];
-    trace(pts, |p| {
+    trace(pts, area, |p| {
         disc_rows(area, p, |y, x0, x1| {
             let row = (y - area.y) as usize * w;
             covered[row + (x0 - area.x) as usize..row + (x1 - area.x) as usize].fill(true);
@@ -615,13 +710,37 @@ mod tests {
     }
 
     #[test]
-    fn black_ink_dries_without_refresh() {
+    fn dry_ink_past_the_left_edge_is_clipped() {
+        // An endless page panned right: strokes start left of x = 0.
         let mut ink = Ink::default();
-        ink.begin(pt(10.0, 10.0), BLACK);
-        ink.extend(pt(40.0, 10.0));
-        assert!(ink.dry().is_empty(), "black ink already looks final");
-        ink.begin(pt(10.0, 40.0), Bgrx::new(0, 0, 255));
-        assert!(ink.dry().contains(10.0, 40.0), "colour ink still refreshes");
+        ink.begin(pt(-4.0, 10.0), BLACK);
+        ink.extend(pt(-2.0, 30.0));
+        ink.extend(pt(20.0, 40.0));
+        ink.dry();
+        let mut px = vec![Bgrx::WHITE; W * W];
+        ink.paint(&mut px, W, ALL);
+        assert_eq!(px[35 * W + 10], BLACK, "on the line from (-2, 30) to (20, 40)");
+    }
+
+    #[test]
+    fn ink_dries_smooth() {
+        let mut ink = Ink::default();
+        // A shallow diagonal: hard-edged, its edge is a staircase.
+        ink.begin(pt(5.0, 20.0), BLACK);
+        ink.extend(pt(58.0, 31.0));
+        let mut wet = vec![Bgrx::WHITE; W * W];
+        ink.paint(&mut wet, W, ALL);
+        assert!(wet.iter().all(|&p| p == BLACK || p == Bgrx::WHITE), "wet ink is hard-edged (1-bit)");
+        let area = ink.dry();
+        assert!(area.contains(5.0, 20.0) && area.contains(58.0, 31.0), "drying repaints the stroke, black or not");
+        let mut dry = vec![Bgrx::WHITE; W * W];
+        ink.paint(&mut dry, W, ALL);
+        let grey = dry.iter().filter(|&&p| p != BLACK && p != Bgrx::WHITE).count();
+        assert!(grey > 50, "dry ink has anti-aliased edges ({grey} grey pixels)");
+        assert_eq!(dry[25 * W + 30], BLACK, "and a solid middle");
+        // Overlapping discs don't darken the edge: painting is one blend.
+        let edge = (0..W).map(|y| dry[y * W + 30]).find(|&p| p != Bgrx::WHITE).unwrap();
+        assert!(edge.r > 40, "the outermost edge pixel stays light: {edge:?}");
     }
 
     #[test]

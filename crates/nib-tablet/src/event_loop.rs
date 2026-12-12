@@ -29,6 +29,20 @@ const MAX_IDLE: Duration = Duration::from_millis(50);
 /// may wait for others, so a burst of them goes out as one refresh.
 const HOLD: Duration = Duration::from_millis(150);
 
+/// Least time between fast swaps of live ink (`NIB_INK_FRAME_MS` overrides).
+/// The pen reports a few hundred samples a second, each a tiny rect that
+/// overlaps the one before; sent one by one, every update waits for the last
+/// to finish on the glass, the queue grows and the ink falls behind the tip.
+/// Samples in between are drawn into the panel and go out together.
+const INK_FRAME: Duration = Duration::from_millis(20);
+
+fn ink_frame() -> Duration {
+    static FRAME: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *FRAME.get_or_init(|| {
+        std::env::var("NIB_INK_FRAME_MS").ok().and_then(|v| v.parse().ok()).map_or(INK_FRAME, Duration::from_millis)
+    })
+}
+
 /// Loop state that outlives one [`run`] call (tests drive several runs).
 pub struct Session {
     drawing: Drawing,
@@ -51,6 +65,20 @@ pub struct Session {
     pen_app: Option<usize>,
     /// Updates are being held (see [`HOLD`]) until this time.
     hold_until: Option<Instant>,
+    /// Live ink drawn but not yet sent, and when ink last went out (see
+    /// [`INK_FRAME`]).
+    ink: DirtyRect,
+    ink_sent: Option<Instant>,
+}
+
+impl Session {
+    /// When held live ink is due out.
+    fn ink_due(&self) -> Option<Instant> {
+        match self.ink.is_empty() {
+            true => None,
+            false => Some(self.ink_sent.map_or_else(Instant::now, |t| t + ink_frame())),
+        }
+    }
 }
 
 impl Session {
@@ -67,6 +95,8 @@ impl Session {
             shown: None,
             pen_app: None,
             hold_until: None,
+            ink: DirtyRect::default(),
+            ink_sent: None,
         }
     }
 }
@@ -154,7 +184,7 @@ pub fn run(display: &mut dyn Display, window: &MinimalSoftwareWindow, host: &UiH
 
         if !window.has_active_animations() {
             let mut wait = slint::platform::duration_until_next_timer_update().map_or(MAX_IDLE, |d| d.min(MAX_IDLE));
-            for t in [cx.s.drawing.deadline(), cx.s.hold_until].into_iter().flatten() {
+            for t in [cx.s.drawing.deadline(), cx.s.hold_until, cx.s.ink_due()].into_iter().flatten() {
                 wait = wait.min(t.saturating_duration_since(Instant::now()));
             }
             cx.display.wait(wait);
@@ -354,6 +384,8 @@ impl Ctx<'_> {
     fn full_frame(&mut self) {
         self.render();
         self.s.updates.clear();
+        // Held live ink goes out with it.
+        self.s.ink = DirtyRect::default();
         let (w, h) = self.display.size();
         self.display.present(DirtyRect::new(0, 0, w, h), Refresh::Full);
     }
@@ -381,7 +413,8 @@ impl Ctx<'_> {
     /// [`HOLD`]) for more frames to go out with it.
     fn present(&mut self, hold: bool) {
         if self.s.fast_mode {
-            let all = self.s.updates.iter().fold(DirtyRect::default(), |a, u| a.union(u.0));
+            let held = std::mem::take(&mut self.s.ink);
+            let all = self.s.updates.iter().fold(held, |a, u| a.union(u.0));
             if !all.is_empty() {
                 self.display.present(all, Refresh::Scroll);
                 self.s.settle = self.s.settle.union(all);
@@ -403,10 +436,9 @@ impl Ctx<'_> {
             return;
         }
         let fast = self.s.updates.iter().filter(|u| u.1 == Refresh::Fast).fold(DirtyRect::default(), |a, u| a.union(u.0));
-        if !fast.is_empty() {
-            self.display.present(fast, Refresh::Fast);
-            self.s.updates.retain(|u| u.1 != Refresh::Fast);
-        }
+        self.s.ink = self.s.ink.union(fast);
+        self.s.updates.retain(|u| u.1 != Refresh::Fast);
+        self.send_ink(false);
         if self.s.updates.is_empty() {
             self.s.hold_until = None;
             return;
@@ -420,8 +452,20 @@ impl Ctx<'_> {
         self.flush();
     }
 
+    /// Send held live ink if [`INK_FRAME`] has passed since the last (or
+    /// now, with `force`).
+    fn send_ink(&mut self, force: bool) {
+        let now = Instant::now();
+        if self.s.ink.is_empty() || !(force || self.s.ink_sent.is_none_or(|t| now >= t + ink_frame())) {
+            return;
+        }
+        self.display.present(std::mem::take(&mut self.s.ink), Refresh::Fast);
+        self.s.ink_sent = Some(now);
+    }
+
     /// Push held updates now, as one update.
     fn flush(&mut self) {
+        self.send_ink(true);
         self.s.hold_until = None;
         let mut updates = std::mem::take(&mut self.s.updates);
         updates.dedup();

@@ -1,20 +1,91 @@
+//! `nib-server`: serve the API (the default), or `nib-server add-user`.
+//!
+//! Configuration is from the environment (or a `.env` file in the working
+//! directory): `DATABASE_URL`, `BIND_ADDR`, `PUBLIC_URL`.
+
+use std::io::BufRead;
 use std::net::SocketAddr;
 
-use nib_server::router;
+use nib_server::models::Role;
 use nib_server::state::AppState;
+use nib_server::{MIGRATOR, router, users};
+use sqlx::PgPool;
 use tokio::net::TcpListener;
 
-#[tokio::main]
-async fn main() {
+const USAGE: &str = "usage:
+  nib-server                                   serve the API
+  nib-server add-user <email> <name> [--admin] add a user; the password is read
+                                               from NIB_PASSWORD or the first line of stdin";
+
+fn main() {
+    // Before the runtime starts any threads (see `load_dotenv`).
+    load_dotenv();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let runtime = tokio::runtime::Runtime::new().expect("failed to start the tokio runtime");
+    let result = runtime.block_on(async {
+        match args.first().map(String::as_str) {
+            None | Some("serve") => serve().await,
+            Some("add-user") => add_user(&args[1..]).await,
+            Some(_) => Err(USAGE.to_string()),
+        }
+    });
+    if let Err(e) = result {
+        eprintln!("nib-server: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn connect() -> Result<PgPool, String> {
+    let url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is not set (see .env.example)".to_string())?;
+    let db = PgPool::connect(&url).await.map_err(|e| format!("connecting to the database: {e}"))?;
+    MIGRATOR.run(&db).await.map_err(|e| format!("migrating the database: {e}"))?;
+    Ok(db)
+}
+
+async fn serve() -> Result<(), String> {
     let addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()
-        .expect("invalid BIND_ADDR");
+        .map_err(|e| format!("invalid BIND_ADDR: {e}"))?;
+    let public_url = std::env::var("PUBLIC_URL").unwrap_or_else(|_| format!("http://{addr}"));
+    let mut state = AppState::new(connect().await?, public_url);
+    state.tablet_bundle = std::env::var_os("NIB_TABLET_BUNDLE").map(Into::into);
+    let app = router(state);
+    let listener = TcpListener::bind(addr).await.map_err(|e| format!("binding {addr}: {e}"))?;
+    eprintln!("nib-server listening on http://{addr}{} (spec at {}/openapi.json)", nib_server::BASE, nib_server::BASE);
+    axum::serve(listener, app).await.map_err(|e| format!("server error: {e}"))
+}
 
-    let app = router(AppState::new());
-    let listener = TcpListener::bind(addr)
-        .await
-        .expect("failed to bind TCP listener");
-    eprintln!("nib-server listening on http://{addr} (spec at /openapi.json)");
-    axum::serve(listener, app).await.expect("server error");
+async fn add_user(args: &[String]) -> Result<(), String> {
+    let admin = args.iter().any(|a| a == "--admin");
+    let rest: Vec<&String> = args.iter().filter(|a| *a != "--admin").collect();
+    let [email, name] = rest[..] else { return Err(USAGE.to_string()) };
+    let password = match std::env::var("NIB_PASSWORD") {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("password:");
+            let mut line = String::new();
+            std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+            line.trim_end_matches(['\r', '\n']).to_string()
+        }
+    };
+    let role = if admin { Role::Admin } else { Role::User };
+    let user = users::create(&connect().await?, email, name, &password, role).await.map_err(|e| format!("{e:?}"))?;
+    eprintln!("added {} ({:?})", user.email, user.role);
+    Ok(())
+}
+
+/// Set variables from `./.env` that aren't set already. Just `KEY=value`
+/// lines; `#` starts a comment.
+fn load_dotenv() {
+    let Ok(text) = std::fs::read_to_string(".env") else { return };
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            if std::env::var_os(key).is_none() {
+                // SAFETY: only called at the top of `main`, before any other thread exists.
+                unsafe { std::env::set_var(key, value.trim()) };
+            }
+        }
+    }
 }

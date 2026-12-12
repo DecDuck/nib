@@ -3,6 +3,8 @@
 *.pdb
 .DS_Store
 /openapi
+# Local settings (see .env.example).
+.env
 # Proprietary reMarkable / device-extracted binaries: never commit.
 libqsgepaper.so
 /vendor/

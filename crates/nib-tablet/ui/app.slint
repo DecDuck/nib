@@ -14,7 +14,7 @@ import "fonts/Inter-ExtraBold.ttf";
 import { Theme, Palette, Entry, FileEntry, FileType, MenuItem, Page, WifiNet } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Logo } from "brand.slint";
-import { Shell, Net } from "data.slint";
+import { Shell, Net, Account } from "data.slint";
 import { TextButton } from "widgets.slint";
 import { StatusBar } from "statusbar.slint";
 import { QuickPanel } from "quick.slint";
@@ -24,9 +24,10 @@ import { FilesPage } from "files.slint";
 import { SettingsPage } from "settings.slint";
 import { NotebookApp, NotebookOverlays, NotebookUi, LayerRow } from "apps/notebook/notebook.slint";
 import { WifiJoin } from "wifi.slint";
+import { AccountServer } from "account.slint";
 import { Dropdown, NameDialog, MovePicker, ConfirmDialog } from "manage.slint";
 
-export { Palette, Shell, Net, Page, Entry, FileEntry, FileType, MenuItem, WifiNet, LayerRow, NotebookUi }
+export { Palette, Shell, Net, Account, Page, Entry, FileEntry, FileType, MenuItem, WifiNet, LayerRow, NotebookUi }
 
 component PlaceholderPage inherits Rectangle {
     in property <string> title;
@@ -358,6 +359,14 @@ export component AppWindow inherits Window {
     // Wi-Fi password: near the top, so the keyboard fits below the field.
     if Net.join-open: TouchArea { }
     if Net.join-open: WifiJoin {
+        x: 12px;
+        y: root.fullscreen ? 12px : Theme.status-height + 12px;
+        available-width: parent.width - 24px - Theme.shadow;
+    }
+
+    // Server address: placed like the Wi-Fi dialog, for the same reason.
+    if Account.edit-open: TouchArea { }
+    if Account.edit-open: AccountServer {
         x: 12px;
         y: root.fullscreen ? 12px : Theme.status-height + 12px;
         available-width: parent.width - 24px - Theme.shadow;

@@ -1,18 +1,45 @@
+pub mod auth;
+pub mod devices;
 pub mod error;
+pub mod install;
 pub mod models;
 pub mod routes;
 pub mod state;
+pub mod users;
 
 use axum::Router;
-use oasgen::{OpenAPI, Server};
+use oasgen::{OpenAPI, ParameterKind, RefOr, SecurityScheme, Server};
+use sqlx::migrate::Migrator;
 
 use crate::state::AppState;
+
+/// The database schema (`migrations/`), applied at startup and by tests.
+pub static MIGRATOR: Migrator = sqlx::migrate!();
+
+/// Where the API is served. Everything is under it, so a reverse proxy in
+/// front of the web UI can send this one prefix here unchanged.
+pub const BASE: &str = "/api";
+
+/// Operations anyone may call. Every other one needs a bearer token.
+const PUBLIC: &[&str] = &["health", "login", "create_device_code", "device_token"];
 
 /// Build the OpenAPI spec and the stateless Axum router together.
 // oasgen's axum `Router` wrapper is not publicly nameable, so the server cannot be returned.
 fn build() -> (OpenAPI, Router<AppState>) {
     let mut server = Server::axum()
         .get("/health", routes::health)
+        .post("/auth/login", users::login)
+        .post("/auth/logout", users::logout)
+        .get("/me", users::me)
+        .get("/users", users::list_users)
+        .post("/users", users::create_user)
+        .delete("/users/{id}", users::delete_user)
+        .post("/devices/codes", devices::create_device_code)
+        .post("/devices/approve", devices::approve_device)
+        .post("/devices/token", devices::device_token)
+        .get("/devices", devices::list_devices)
+        .delete("/devices/{id}", devices::revoke_device)
+        .post("/devices/install", install::create_install_link)
         .get("/notebooks", routes::list_notebooks)
         .post("/notebooks", routes::create_notebook)
         .get("/notebooks/{id}", routes::get_notebook)
@@ -21,8 +48,42 @@ fn build() -> (OpenAPI, Router<AppState>) {
 
     server.openapi.info.title = "Nib API".to_string();
     server.openapi.info.version = env!("CARGO_PKG_VERSION").to_string();
+    finish_spec(&mut server.openapi);
     let spec = server.openapi.clone();
-    (spec, server.freeze().into_router())
+    // Shell, not JSON: not in the spec.
+    let script = Router::new().route("/install/{secret}", axum::routing::get(install::install_script));
+    (spec, server.freeze().into_router().merge(script))
+}
+
+/// What oasgen leaves out of the spec.
+fn finish_spec(spec: &mut OpenAPI) {
+    // Paths in the spec are relative to BASE.
+    spec.servers = vec![serde_json::from_value(serde_json::json!({ "url": BASE })).expect("valid server object")];
+    spec.components.security_schemes.insert(
+        "bearer".to_string(),
+        RefOr::Item(SecurityScheme::HTTP {
+            scheme: "bearer".into(),
+            bearer_format: None,
+            description: Some("A token from /auth/login or /devices/token.".into()),
+        }),
+    );
+    for (_, item) in spec.paths.paths.iter_mut() {
+        let Some(item) = item.as_mut() else { continue };
+        for (_, op) in item.iter_mut() {
+            // OpenAPI requires path parameters to be marked required (and
+            // progenitor won't generate a client without it).
+            for param in op.parameters.iter_mut() {
+                if let RefOr::Item(p) = param
+                    && matches!(p.kind, ParameterKind::Path { .. })
+                {
+                    p.data.required = true;
+                }
+            }
+            if !op.operation_id.as_deref().is_some_and(|id| PUBLIC.contains(&id)) {
+                op.security = Some(vec![[("bearer".to_string(), Vec::new())].into_iter().collect()]);
+            }
+        }
+    }
 }
 
 /// Return the generated OpenAPI 3.0 specification.
@@ -38,7 +99,28 @@ pub fn openapi_json() -> String {
     json
 }
 
-/// Build the runnable Axum router with the given application state.
+/// Build the runnable Axum router with the given application state: the API
+/// under [`BASE`].
 pub fn router(state: AppState) -> Router {
-    build().1.with_state(state)
+    Router::new().nest(BASE, build().1).with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spec_marks_auth_and_path_params() {
+        let spec = openapi_spec();
+        let op = |path: &str, get: bool| {
+            let item = spec.paths.paths[path].as_item().unwrap();
+            if get { item.get.clone() } else { item.post.clone().or(item.delete.clone()) }.unwrap()
+        };
+        assert!(op("/health", true).security.is_none());
+        assert!(op("/devices/token", false).security.is_none());
+        assert!(op("/me", true).security.is_some());
+        assert!(op("/users/{id}", false).security.is_some());
+        let param = op("/users/{id}", false).parameters[0].as_item().cloned().unwrap();
+        assert!(matches!(param.kind, ParameterKind::Path { .. }) && param.data.required);
+    }
 }

@@ -1,0 +1,22 @@
+# Postgres for nib-server in development: `docker compose up -d`.
+# The server and the sqlx macros find it through DATABASE_URL (see .env.example).
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: nib
+      POSTGRES_PASSWORD: nib
+      POSTGRES_DB: nib
+    ports:
+      - "${NIB_PG_PORT:-5432}:5432"
+    volumes:
+      # Postgres 18 keeps its data in a versioned folder under /var/lib/postgresql.
+      - nib-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nib -d nib"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+volumes:
+  nib-db:

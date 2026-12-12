@@ -6,6 +6,8 @@
 mod app;
 mod apps;
 mod clock;
+mod cloud;
+mod cloud_ui;
 mod display;
 mod drawing;
 mod event_loop;

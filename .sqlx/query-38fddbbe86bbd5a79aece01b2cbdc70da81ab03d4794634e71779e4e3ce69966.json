@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "delete from tokens where id = $1 and user_id = $2 and kind = 'device'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "38fddbbe86bbd5a79aece01b2cbdc70da81ab03d4794634e71779e4e3ce69966"
+}

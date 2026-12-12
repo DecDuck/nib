@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Guidance for agents working on nib, an app-of-apps shell for the reMarkable Paper Pro (colour e-ink).
-Build, deploy and the device survey are covered in `docs/tablet.md` and `docs/system-apis.md`. This file is about
+Build, deploy and the device survey are covered in `docs/tablet.md` and `docs/system-apis.md`; the cloud server
+(users, tablet sign-in) and its web UI (`web/`) in `docs/server.md`. This file is about
 **designing for e-ink**. Read it before touching `crates/nib-tablet/ui/*.slint`.
 
 Apps (the notebook, and any new one) are modules: `src/apps/<id>/` and `ui/apps/<id>/`, registered in

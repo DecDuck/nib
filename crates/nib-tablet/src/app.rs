@@ -8,6 +8,7 @@ use slint::SharedString;
 
 use crate::apps::{self, App};
 use crate::clock;
+use crate::cloud_ui;
 use crate::geom::DirtyRect;
 use crate::library_ui::{self, LibraryUi};
 use crate::platform::SCALE_FACTOR;
@@ -27,6 +28,8 @@ pub struct UiHost {
     sleep: Rc<Cell<bool>>,
     refresh: Rc<Cell<bool>>,
     _timers: [slint::Timer; 4],
+    /// Settings > Sync & account's tick (the screenshots stop it to stage states).
+    pub(crate) account_timer: slint::Timer,
 }
 
 /// A rect in logical pixels, grown to whole panel pixels.
@@ -119,7 +122,9 @@ pub fn build(backend: &str, services: Services, library: Library) -> Result<UiHo
     let [full, cable] = services::attach(&ui, &services);
     let clock = clock::attach(&ui);
     let wifi = wifi_ui::attach(&ui, &services);
+    let account = library.resolve(crate::cloud::FILE).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    let account = cloud_ui::attach(&ui, account);
     let library = library_ui::attach(&ui, library);
     let apps = RefCell::new(apps::APPS.iter().map(|a| (a.start)(&ui, &library)).collect());
-    Ok(UiHost { ui, services, library, apps, sleep, refresh, _timers: [full, cable, clock, wifi] })
+    Ok(UiHost { ui, services, library, apps, sleep, refresh, _timers: [full, cable, clock, wifi], account_timer: account })
 }
