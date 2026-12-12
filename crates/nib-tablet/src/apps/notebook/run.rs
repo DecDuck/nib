@@ -1,7 +1,7 @@
 //! The running notebook app: what is open, saving it, the pen, and the
 //! reader's page turns.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -10,6 +10,7 @@ use slint::{ComponentHandle as _, Global as _, Model as _};
 use super::ask::{ASK_BRUSH, Ask, Context, new_thread};
 use super::file::Thread;
 use super::reader::Reader;
+use super::script::Hand;
 use super::{NOTEBOOK_EXT, Notebook, ReaderOp, Requests, Template, is_document};
 use crate::app::{AppWindow, LayerRow, NotebookUi, Palette};
 use crate::apps::{App, AppCx, Launch};
@@ -36,6 +37,8 @@ pub struct NotebookApp {
     open: Option<Open>,
     requests: Rc<RefCell<Requests>>,
     ask: Ask,
+    /// The handwriting picked in Settings.
+    hand: Rc<Cell<Hand>>,
 }
 
 /// Brush, size, colour, eraser and select tool as chosen in the tools.
@@ -138,8 +141,8 @@ fn title(path: &str) -> &str {
 }
 
 impl NotebookApp {
-    pub(super) fn new(requests: Rc<RefCell<Requests>>) -> Self {
-        NotebookApp { open: None, requests, ask: Ask::default() }
+    pub(super) fn new(requests: Rc<RefCell<Requests>>, hand: Rc<Cell<Hand>>) -> Self {
+        NotebookApp { open: None, requests, ask: Ask::default(), hand }
     }
 
     fn open_path(&self) -> Option<&str> {
@@ -248,7 +251,7 @@ impl NotebookApp {
                 None => None,
             };
             if let Some((thread, document, page, ruled)) = page {
-                self.ask.send(cx, Context { thread, document: &document, page, ruled });
+                self.ask.send(cx, Context { thread, document: &document, page, ruled, hand: self.hand.get() });
             }
         }
         self.ask.tick(cx, now);

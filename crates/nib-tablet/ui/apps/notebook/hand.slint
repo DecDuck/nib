@@ -1,0 +1,32 @@
+// Settings > Pen & ink: the handwriting the Ask brush writes replies in. Each
+// row shows a sample written in that hand (drawn by Rust); the current one is
+// ticked, as it isn't shown anywhere else.
+import { Theme } from "../../theme.slint";
+import { Icon } from "../../icons.slint";
+import { SectionHeader } from "../../widgets.slint";
+import { NotebookUi } from "notebook.slint";
+
+export component HandPane inherits VerticalLayout {
+    alignment: start;
+    SectionHeader { text: "ASK REPLIES"; }
+    for h[i] in NotebookUi.hands: Rectangle {
+        height: 84px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: h.name; font-size: Theme.font-small; color: Theme.muted; }
+                // 720 x 96 panel pixels: Rust draws it that size.
+                Image { source: h.sample; width: 360px; height: 48px; }
+            }
+            VerticalLayout {
+                alignment: center;
+                width: 24px;
+                if NotebookUi.hand == i: Icon { name: "check"; size: 20px; }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        TouchArea { clicked => { NotebookUi.hand-picked(i); } }
+    }
+}

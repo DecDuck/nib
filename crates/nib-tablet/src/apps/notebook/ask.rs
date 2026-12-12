@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::file::Thread;
-use super::script::{Pen, Writer};
+use super::script::{Hand, Pen, Writer};
 use crate::apps::AppCx;
 use crate::calls::{CallId, Fail, Parts};
 use crate::drawing::LayerOp;
@@ -72,6 +72,7 @@ pub struct Context<'a> {
     pub page: Option<usize>,
     /// Write on the ruled page's lines.
     pub ruled: bool,
+    pub hand: Hand,
 }
 
 /// A reply being written.
@@ -159,9 +160,9 @@ impl Ask {
         let pen = if page.ruled {
             let scale = RULE / 32.0;
             let k = ((q.3 + 20.0 * scale - RULE_TOP) / RULE).ceil().max(0.0);
-            Pen { left, right, x: left, baseline: RULE_TOP + k * RULE, scale, r: REPLY_R }
+            Pen { left, right, x: left, baseline: RULE_TOP + k * RULE, scale, r: REPLY_R, hand: page.hand }
         } else {
-            Pen { left, right, x: left, baseline: q.3 + 30.0 * SCALE, scale: SCALE, r: REPLY_R }
+            Pen { left, right, x: left, baseline: q.3 + 30.0 * SCALE, scale: SCALE, r: REPLY_R, hand: page.hand }
         };
         self.reply = Some(Reply { writer: Writer::new(pen), color, queue: VecDeque::new(), next_at: Instant::now(), ended: false });
 

@@ -23,7 +23,7 @@ mod reader;
 mod run;
 mod script;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use slint::{ComponentHandle as _, Global as _};
@@ -36,7 +36,7 @@ pub(crate) use ask::{ASK_BRUSH, PAUSE as ASK_PAUSE};
 #[cfg(test)]
 pub(crate) use run::ink_color;
 
-use crate::app::{AppWindow, NotebookUi};
+use crate::app::{AppWindow, HandRow, NotebookUi};
 use crate::apps::{App, AppDef, Card, FileType, Launch, NewKind, PreviewCx};
 use crate::drawing::LayerOp;
 use crate::geom::DirtyRect;
@@ -62,6 +62,8 @@ pub static APP: AppDef = AppDef {
 
 /// The reader's progress line is on (the default) unless this is "0".
 const PROGRESS_SETTING: &str = "reader.progress";
+/// The Ask brush's handwriting: a [`script::Hand`] id.
+const HAND_SETTING: &str = "ask.hand";
 
 /// Whether `path` is a document (read mode), not a notebook.
 fn is_document(path: &str) -> bool {
@@ -133,6 +135,29 @@ fn sheet(strokes: &[StrokeData], canvas_width: f32) -> slint::SharedPixelBuffer<
     buf
 }
 
+/// A line written in `hand`, for its row in Settings (720 x 96: the row's
+/// 360 x 48 logical pixels).
+fn hand_sample(hand: script::Hand) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let (w, h) = (720, 96);
+    let pen = script::Pen { left: 4.0, right: f32::MAX, x: 4.0, baseline: 66.0, scale: 1.6, r: 1.5, hand };
+    let mut writer = script::Writer::new(pen);
+    let mut strokes = writer.push("Ask me anything.");
+    strokes.extend(writer.finish());
+    let data: Vec<StrokeData> = strokes
+        .into_iter()
+        .map(|pts| StrokeData { color: Bgrx::new(0, 0, 0), pts, layer: 0, highlight: false, halo: false })
+        .collect();
+    let mut ink = Ink::default();
+    ink.replace(&data, (0.0, 0.0), 1.0);
+    let mut px = vec![Bgrx::WHITE; (w * h) as usize];
+    ink.paint(&mut px, w as usize, DirtyRect::new(0, 0, w, h));
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    for (out, p) in buf.make_mut_slice().iter_mut().zip(&px) {
+        *out = if *p == Bgrx::WHITE { slint::Rgba8Pixel::new(0, 0, 0, 0) } else { slint::Rgba8Pixel::new(p.r, p.g, p.b, 255) };
+    }
+    buf
+}
+
 // --- The + menu, start-up ----------------------------------------------------
 
 /// New notebook: pick its page style first (the template picker, an overlay
@@ -175,6 +200,23 @@ fn start(ui: &AppWindow, library: &Rc<LibraryUi>) -> Box<dyn App> {
         }
     });
 
+    let hand = Rc::new(Cell::new(script::Hand::from_id(&library.library().setting(HAND_SETTING).unwrap_or_default())));
+    let rows: Vec<HandRow> =
+        script::Hand::ALL.iter().map(|&h| HandRow { name: h.name().into(), sample: slint::Image::from_rgba8(hand_sample(h)) }).collect();
+    g.set_hands(slint::ModelRc::new(slint::VecModel::from(rows)));
+    g.set_hand(script::Hand::ALL.iter().position(|&h| h == hand.get()).unwrap_or(0) as i32);
+    let (weak, lib, h) = (ui.as_weak(), library.clone(), hand.clone());
+    g.on_hand_picked(move |i| {
+        let Some(&picked) = script::Hand::ALL.get(i.max(0) as usize) else { return };
+        h.set(picked);
+        if let Some(ui) = weak.upgrade() {
+            NotebookUi::get(&ui).set_hand(i);
+        }
+        if let Err(e) = lib.library().set_setting(HAND_SETTING, picked.id()) {
+            eprintln!("nib-tablet: could not save settings: {e}");
+        }
+    });
+
     let (weak, lib) = (ui.as_weak(), library.clone());
     g.on_new_notebook(move |folder, template| {
         let Some(ui) = weak.upgrade() else { return };
@@ -186,7 +228,7 @@ fn start(ui: &AppWindow, library: &Rc<LibraryUi>) -> Box<dyn App> {
             Err(e) => eprintln!("nib-tablet: could not create a notebook in {folder:?}: {e}"),
         }
     });
-    Box::new(run::NotebookApp::new(requests))
+    Box::new(run::NotebookApp::new(requests, hand))
 }
 
 #[cfg(test)]

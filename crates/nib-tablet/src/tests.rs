@@ -354,6 +354,13 @@ fn screenshots() {
     shot("06g-account-signed-in", vec![]);
     ui.set_settings_section(8);
     shot("06h-about", vec![]);
+    // Pen & ink: the Ask brush's handwriting, ticked; the replies below are
+    // written in the one picked.
+    ui.set_settings_section(3);
+    assert_eq!(NotebookUi::get(ui).get_hands().row_count(), 5);
+    NotebookUi::get(ui).invoke_hand_picked(1);
+    shot("06i-pen-ink", vec![]);
+    assert_eq!(NotebookUi::get(ui).get_hand(), 1);
     let notebook = |name: &str| app::Entry { id: "notebook".into(), name: name.into(), icon: "notebook".into(), kind: "app".into() };
     let nb = NotebookUi::get(ui);
     ui.invoke_open(notebook("Daily notes"));

@@ -279,8 +279,10 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   leaving the tool also drop it (`select.rs`, `drawing.rs`).
 - Ask (the last brush; `apps/notebook/ask.rs`, `script.rs`): write a question by hand, and 2 s after the last
   stroke a picture of the page (document page and ink, the question boxed in red) goes to the nib server, which asks a
-  language model (`docs/server.md`, Ask). The reply streams back and is written under the question in a single-stroke
-  handwriting font (EMS Pepita, SIL Open Font License, `script-LICENSE.txt`), about 40 strokes a second, wet and
+  language model (`docs/server.md`, Ask). The reply streams back and is written under the question in a
+  single-stroke font picked in Settings > Pen & ink (`script::Hand`: EMS Pepita handwriting by default, or Hershey
+  Roman Duplex, Roman Simplex, Script or Italic; `hand-*.txt`, licences in `hand-LICENSE.txt`; saved as `ask.hand` in
+  the library's `.settings`; the pane is `ui/apps/notebook/hand.slint`), about 40 strokes a second, wet and
   fast. Each stroke fades in: it appears as a sparse 1-bit dither that fills in over three 70 ms steps (all fast
   refreshes, `ink::FADE_LEVELS`, `drawing::FADE_STEP`), and the reply dries with one quality refresh like
   pen ink; on a Ruled page it sits on the lines. It has a slight white halo (`ink::HALO`, 3 px): dark ink and print

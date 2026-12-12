@@ -45,6 +45,8 @@ export struct Brush { name: string, icon: string, }
 /// bottom layer, 0.
 /// `number` counts from the bottom layer, the Ask layer left out.
 export struct LayerRow { index: int, visible: bool, ask: bool, number: int, }
+/// A handwriting for Ask replies (Settings > Pen & ink).
+export struct HandRow { name: string, sample: image, }
 
 /// The notebook app's state, shared with its Rust side: what is open, the
 /// tools, the reader, and the template picker.
@@ -79,6 +81,10 @@ export global NotebookUi {
     in-out property <[LayerRow]> layers: [{ index: 0, visible: true, number: 1 }];
     in-out property <int> current-layer;
     in-out property <bool> all-layers-visible: true;
+    /// Handwritings for Ask replies, and the one picked (set by Rust).
+    in-out property <[HandRow]> hands;
+    in-out property <int> hand;
+    callback hand-picked(int);
     /// add | delete | up | down (the current layer), pick | toggle (`index`),
     /// all (show: 1, hide: 0).
     callback layer-op(string, int);

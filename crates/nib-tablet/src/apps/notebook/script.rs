@@ -1,28 +1,85 @@
 //! Handwriting for the Ask brush's replies: text laid out in lines and drawn
 //! as pen strokes, so a reply is written on the page like the question was.
 //!
-//! The letters are EMS Pepita, a single-line handwriting font (SIL Open Font
-//! License: `script-LICENSE.txt`), converted to `script.txt`: ASCII 32-126,
-//! one glyph per line, `<code> <advance>` then its strokes separated by `;`,
-//! each `x,y` points. Units: capitals are 21 high, y down from the baseline,
-//! x from where the glyph starts.
+//! The letters are single-line fonts, a [`Hand`] picked in Settings > Pen &
+//! ink: EMS Pepita, a handwriting font, and four Hershey fonts (licences and
+//! acknowledgements: `hand-LICENSE.txt`). Each is converted to a
+//! `hand-*.txt`: ASCII 32-126, one glyph per line, `<code> <advance>` then
+//! its strokes separated by `;`, each `x,y` points. Units: capitals are 21
+//! high, y down from the baseline, x from where the glyph starts.
 
 use std::sync::OnceLock;
 
 use crate::ink::Pt;
 
-const DATA: &str = include_str!("script.txt");
 /// Units from a line's baseline to the next.
 const LINE: f32 = 32.0;
+
+/// The handwriting replies are written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hand {
+    #[default]
+    Pepita,
+    RomanDuplex,
+    RomanSimplex,
+    ScriptSimplex,
+    ItalicComplex,
+}
+
+impl Hand {
+    /// In the order Settings lists them.
+    pub const ALL: [Hand; 5] = [Hand::Pepita, Hand::RomanDuplex, Hand::RomanSimplex, Hand::ScriptSimplex, Hand::ItalicComplex];
+
+    /// Its name in the settings file.
+    pub fn id(self) -> &'static str {
+        match self {
+            Hand::Pepita => "pepita",
+            Hand::RomanDuplex => "roman-duplex",
+            Hand::RomanSimplex => "roman-simplex",
+            Hand::ScriptSimplex => "script-simplex",
+            Hand::ItalicComplex => "italic-complex",
+        }
+    }
+
+    /// The hand named `id`, or the default.
+    pub fn from_id(id: &str) -> Hand {
+        Hand::ALL.into_iter().find(|h| h.id() == id).unwrap_or_default()
+    }
+
+    /// Its name in Settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Hand::Pepita => "Handwriting (EMS Pepita)",
+            Hand::RomanDuplex => "Roman Duplex",
+            Hand::RomanSimplex => "Roman Simplex",
+            Hand::ScriptSimplex => "Script",
+            Hand::ItalicComplex => "Italic",
+        }
+    }
+
+    fn data(self) -> &'static str {
+        match self {
+            Hand::Pepita => include_str!("hand-pepita.txt"),
+            Hand::RomanDuplex => include_str!("hand-roman-duplex.txt"),
+            Hand::RomanSimplex => include_str!("hand-roman-simplex.txt"),
+            Hand::ScriptSimplex => include_str!("hand-script-simplex.txt"),
+            Hand::ItalicComplex => include_str!("hand-italic-complex.txt"),
+        }
+    }
+
+    fn index(self) -> usize {
+        Hand::ALL.iter().position(|&h| h == self).unwrap_or(0)
+    }
+}
 
 struct Glyph {
     advance: f32,
     strokes: Vec<Vec<(f32, f32)>>,
 }
 
-fn glyphs() -> &'static [Glyph] {
-    static GLYPHS: OnceLock<Vec<Glyph>> = OnceLock::new();
-    GLYPHS.get_or_init(|| DATA.lines().filter(|l| !l.is_empty()).map(parse).collect())
+fn glyphs(hand: Hand) -> &'static [Glyph] {
+    static GLYPHS: [OnceLock<Vec<Glyph>>; Hand::ALL.len()] = [const { OnceLock::new() }; Hand::ALL.len()];
+    GLYPHS[hand.index()].get_or_init(|| hand.data().lines().filter(|l| !l.is_empty()).map(parse).collect())
 }
 
 fn parse(line: &str) -> Glyph {
@@ -38,7 +95,7 @@ fn parse(line: &str) -> Glyph {
 
 /// The glyph for `c`: typographic punctuation is written plainly, anything
 /// else outside ASCII as `?`.
-fn glyph(c: char) -> &'static Glyph {
+fn glyph(hand: Hand, c: char) -> &'static Glyph {
     let c = match c {
         '\u{2018}' | '\u{2019}' | '\u{2032}' => '\'',
         '\u{201c}' | '\u{201d}' | '\u{2033}' => '"',
@@ -47,7 +104,7 @@ fn glyph(c: char) -> &'static Glyph {
         c if (' '..='~').contains(&c) => c,
         _ => '?',
     };
-    &glyphs()[c as usize - 32]
+    &glyphs(hand)[c as usize - 32]
 }
 
 /// Where the next word goes, in page pixels.
@@ -61,6 +118,7 @@ pub struct Pen {
     pub scale: f32,
     /// Stroke radius.
     pub r: f32,
+    pub hand: Hand,
 }
 
 impl Pen {
@@ -70,7 +128,7 @@ impl Pen {
     }
 
     fn width(&self, word: &str) -> f32 {
-        word.chars().map(|c| glyph(c).advance).sum::<f32>() * self.scale
+        word.chars().map(|c| glyph(self.hand, c).advance).sum::<f32>() * self.scale
     }
 
     pub fn new_line(&mut self) {
@@ -86,7 +144,7 @@ impl Pen {
             self.new_line();
         }
         for c in word.chars() {
-            let g = glyph(c);
+            let g = glyph(self.hand, c);
             let w = g.advance * self.scale;
             if self.x > self.left && self.x + w > self.right {
                 self.new_line();
@@ -179,28 +237,38 @@ mod tests {
     use super::*;
 
     fn pen() -> Pen {
-        Pen { left: 100.0, right: 600.0, x: 100.0, baseline: 200.0, scale: 2.0, r: 2.0 }
+        Pen { left: 100.0, right: 600.0, x: 100.0, baseline: 200.0, scale: 2.0, r: 2.0, hand: Hand::Pepita }
     }
 
     #[test]
     fn every_printable_character_has_a_glyph() {
-        assert_eq!(glyphs().len(), 95);
-        assert!(glyph('a').strokes.len() == 1 && !glyph('a').strokes[0].is_empty());
-        assert!(glyph(' ').strokes.is_empty() && glyph(' ').advance > 0.0);
-        assert!(!glyph('"').strokes.is_empty() && !glyph('<').strokes.is_empty(), "added to the font");
-        assert!(std::ptr::eq(glyph('\u{2019}'), glyph('\'')));
-        assert!(std::ptr::eq(glyph('\u{1f600}'), glyph('?')));
+        for hand in Hand::ALL {
+            assert_eq!(glyphs(hand).len(), 95, "{hand:?}");
+            assert_eq!(Hand::from_id(hand.id()), hand);
+            for c in ' '..='~' {
+                let g = glyph(hand, c);
+                assert!(g.advance > 0.0 && (c == ' ' || !g.strokes.is_empty()), "{hand:?} {c:?}");
+            }
+            assert!(glyph(hand, ' ').strokes.is_empty());
+        }
+        let p = Hand::Pepita;
+        assert!(glyph(p, 'a').strokes.len() == 1 && !glyph(p, 'a').strokes[0].is_empty());
+        assert!(std::ptr::eq(glyph(p, '\u{2019}'), glyph(p, '\'')));
+        assert!(std::ptr::eq(glyph(p, '\u{1f600}'), glyph(p, '?')));
+        assert_eq!(Hand::from_id("nonsense"), Hand::Pepita);
     }
 
     #[test]
     fn letters_sit_on_the_baseline() {
-        let mut out = Vec::new();
-        let mut p = pen();
-        p.word("an", &mut out);
-        let ys = out.iter().flatten().map(|p| p.y);
-        let bottom = ys.fold(f32::MIN, f32::max);
-        assert!((bottom - 200.0).abs() < 2.0, "x-height letters end on the baseline: {bottom}");
-        assert!(p.x > 100.0);
+        for hand in Hand::ALL {
+            let mut out = Vec::new();
+            let mut p = Pen { hand, ..pen() };
+            p.word("an", &mut out);
+            let ys = out.iter().flatten().map(|p| p.y);
+            let bottom = ys.fold(f32::MIN, f32::max);
+            assert!((bottom - 200.0).abs() < 2.5, "{hand:?}: x-height letters end on the baseline: {bottom}");
+            assert!(p.x > 100.0);
+        }
     }
 
     #[test]

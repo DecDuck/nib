@@ -1,12 +1,14 @@
 // Full settings: categories on the left, the chosen category on the right.
-// Light, battery, Wi-Fi, file types and the account are live; the rest are
-// placeholders.
+// Light, battery, Wi-Fi, file types, the Ask brush's handwriting and the
+// account are live; the rest are placeholders. An app's own settings are its
+// pane (ui/apps/<id>/), placed here.
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 import { BatteryGlyph, LevelBar, ListRow, SectionHeader, Toggle } from "widgets.slint";
 import { Shell, Account } from "data.slint";
 import { WifiPane } from "wifi.slint";
 import { AccountPane } from "account.slint";
+import { HandPane } from "apps/notebook/hand.slint";
 
 struct Category { name: string, icon: string, }
 
@@ -127,6 +129,8 @@ export component SettingsPage inherits Rectangle {
             }
 
             // Which app opens each file type (src/apps/).
+            if root.section == 3: HandPane { }
+
             if root.section == 6: VerticalLayout {
                 for t in Shell.file-types: Row {
                     title: "." + t.ext + "  " + t.label;
@@ -150,7 +154,7 @@ export component SettingsPage inherits Rectangle {
                 Row { title: "Licences"; Icon { name: "chevron-right"; size: 20px; } }
             }
 
-            if root.section >= 3 && root.section <= 5: VerticalLayout {
+            if root.section == 4 || root.section == 5: VerticalLayout {
                 spacing: 12px;
                 padding-top: 48px;
                 HorizontalLayout { alignment: center; Icon { name: root.categories[root.section].icon; size: 64px; color: Theme.muted; } }

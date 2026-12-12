@@ -1,4 +1,18 @@
-EMS Pepita, in script.txt (converted from its SVG font: curves flattened,
+Hershey Roman Duplex, Roman Simplex, Script Simplex and Italic Complex, in
+hand-roman-duplex.txt, hand-roman-simplex.txt, hand-script-simplex.txt and
+hand-italic-complex.txt (converted from the Hershey .jhf distribution; '_' is a
+plain rule, which it lacks). Its use restriction asks for these
+acknowledgements:
+
+- The Hershey Fonts were originally created by Dr. A. V. Hershey while working
+  at the U. S. National Bureau of Standards.
+- The format of the Font data in this distribution was originally created by
+  James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821
+  (mit-eddie!ci-dandelion!hurt).
+
+----------------------------------------------------------------------------
+
+EMS Pepita, in hand-pepita.txt (converted from its SVG font: curves flattened,
 scaled, and '"', '<' and '>' added, which it lacks).
 
 EMS Pepita was created by Sheldon B. Michaels; SVG font conversion by Windell H. Oskay.
