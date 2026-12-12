@@ -58,6 +58,9 @@ export global NotebookUi {
     // Tools.
     in-out property <int> accent-index: 0;
     in-out property <int> brush-index;
+    /// The server has a language model to ask, so the Ask brush is listed
+    /// (set by Rust when a file opens).
+    in-out property <bool> ask-available;
     /// Stroke width, percent of the brush's own.
     in-out property <int> size-percent: 100;
     in-out property <bool> eraser;
@@ -113,7 +116,8 @@ export global NotebookUi {
 }
 
 export global Tools {
-    // Index order must match `BRUSHES` in src/drawing.rs.
+    // Index order must match `BRUSHES` in src/drawing.rs; the Ask brush
+    // comes after these, at `ask-index`.
     out property <[Brush]> brushes: [
         { name: "Ballpoint", icon: "ballpoint" },
         { name: "Fineliner", icon: "fineliner" },
@@ -121,8 +125,10 @@ export global Tools {
         { name: "Pencil", icon: "pencil" },
         { name: "Calligraphy", icon: "calligraphy" },
         { name: "Highlighter", icon: "highlighter" },
-        { name: "Ask", icon: "ask" },
     ];
+    /// Listed only when the server has a language model (`ask-available`).
+    out property <Brush> ask: { name: "Ask", icon: "ask" };
+    out property <int> ask-index: 6;
     /// Size presets, percent of the brush's own width.
     out property <[int]> sizes: [60, 100, 180];
     /// Limits of the size dialog; Rust clamps to the same.
@@ -322,6 +328,9 @@ export component NotebookPage inherits Rectangle {
     in property <length> scroll;
     in-out property <int> accent-index: 0;
     in-out property <int> brush-index;
+    /// The server has a language model to ask, so the Ask brush is listed
+    /// (set by Rust when a file opens).
+    in-out property <bool> ask-available;
     /// Stroke width, percent of the brush's own.
     in-out property <int> size-percent: 100;
     in-out property <bool> eraser;
@@ -380,7 +389,7 @@ export component NotebookPage inherits Rectangle {
     out property <length> canvas-width: self.width;
     out property <length> canvas-height: self.height;
 
-    property <string> tool-icon: root.select-tool ? (root.select-area ? "select-area" : "lasso") : Tools.brushes[root.brush-index].icon;
+    property <string> tool-icon: root.select-tool ? (root.select-area ? "select-area" : "lasso") : root.brush-index == Tools.ask-index ? Tools.ask.icon : Tools.brushes[root.brush-index].icon;
 
     // Strip and flyout geometry (page coordinates).
     property <length> strip-x: root.width - Strip.cell - Theme.shadow - Strip.margin;
@@ -395,7 +404,7 @@ export component NotebookPage inherits Rectangle {
         : root.menu == "colour" ? Strip.pad * (Strip.swatch-columns + 1) + Strip.swatch-columns * Strip.swatch
         : 0;
     property <length> fly-h: root.menu == "layers" ? Strip.pad * 2 + root.layers.length * Strip.row + 1px + Theme.control + Strip.pad
-        : root.menu == "brush" ? Strip.pad * 2 + (Tools.brushes.length + 2) * Strip.row + 1px
+        : root.menu == "brush" ? Strip.pad * 2 + (Tools.brushes.length + 2 + (root.ask-available ? 1 : 0)) * Strip.row + 1px
         : root.menu == "size" ? Strip.cell
         : root.menu == "colour" ? max(Strip.cell, Strip.pad * (root.colour-rows + 1) + root.colour-rows * Strip.swatch)
         : 0;
@@ -558,6 +567,16 @@ export component NotebookPage inherits Rectangle {
                 text: b.name;
                 clicked => {
                     root.brush-index = i;
+                    root.eraser = false;
+                    root.select-tool = false;
+                    root.menu = "";
+                }
+            }
+            if root.ask-available: MenuRow {
+                icon: Tools.ask.icon;
+                text: Tools.ask.name;
+                clicked => {
+                    root.brush-index = Tools.ask-index;
                     root.eraser = false;
                     root.select-tool = false;
                     root.menu = "";
@@ -884,6 +903,7 @@ export component NotebookApp inherits Rectangle {
         scroll: NotebookUi.scroll;
         accent-index <=> NotebookUi.accent-index;
         brush-index <=> NotebookUi.brush-index;
+        ask-available: NotebookUi.ask-available;
         size-percent <=> NotebookUi.size-percent;
         eraser <=> NotebookUi.eraser;
         select-tool <=> NotebookUi.select-tool;

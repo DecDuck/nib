@@ -388,6 +388,10 @@ fn screenshots() {
     let tap = |x: f32, y: f32| vec![vec![InputEvent::PointerDown { x, y }], vec![InputEvent::PointerUp { x, y }], vec![]];
     let tap_cell = |i: f32| tap(cell_at(i).0, cell_at(i).1);
     shot("10-notebook-tools", tap_cell(0.0));
+    // Not signed in, so the Ask brush is hidden; list it as a server with a
+    // model would.
+    assert!(!nb.get_ask_available());
+    nb.set_ask_available(true);
     assert_eq!(host.ink_hole().h, strip.h + 5 * cell as u32, "the strip opened to eight cells");
     shot("10b-notebook-brush", tap_cell(3.0));
     shot("10c-notebook-colour", tap_cell(5.0));
@@ -455,6 +459,7 @@ fn screenshots() {
 
     // Ask: a question, and after the pause the reply is written under it.
     // Not signed in, the reply says so, in grey, as handwriting.
+    nb.set_ask_available(true);
     nb.set_brush_index(crate::apps::notebook::ASK_BRUSH as i32);
     // From the top layer, which has ink: asking gets a layer of its own.
     nb.invoke_layer_op("pick".into(), 2);

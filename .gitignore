@@ -3,8 +3,13 @@
 *.pdb
 .DS_Store
 /openapi
-# Local settings (see .env.example).
+# Local settings and secrets (see .env.example, ai.example.json).
 .env
+.env.*
+!.env.example
+/ai.json
+# Helm values with real keys or hosts: pass them with -f, keep them here.
+*.local.yaml
 # Proprietary reMarkable / device-extracted binaries: never commit.
 libqsgepaper.so
 /vendor/

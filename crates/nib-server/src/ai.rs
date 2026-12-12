@@ -123,12 +123,14 @@ pub struct Prompt<'a> {
 pub struct Ai {
     models: Vec<Model>,
     default: Option<String>,
+    /// Providers left out because their key isn't set, as messages.
+    pub skipped: Vec<String>,
     http: reqwest::Client,
 }
 
 impl Default for Ai {
     fn default() -> Self {
-        Ai { models: Vec::new(), default: None, http: http_client() }
+        Ai { models: Vec::new(), default: None, skipped: Vec::new(), http: http_client() }
     }
 }
 
@@ -146,16 +148,26 @@ impl Ai {
         Self::parse(&text, |name| std::env::var(name).ok()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The configuration in `text`, with keys looked up by `env`.
+    /// The configuration in `text`, with keys looked up by `env`. A provider
+    /// whose key isn't set is left out (see `skipped`), so a server set up
+    /// before its keys are starts, without those models.
     pub fn parse(text: &str, env: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let file: ConfigFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let mut models: Vec<Model> = Vec::new();
+        let (mut skipped, mut keyless) = (Vec::new(), Vec::new());
         for p in file.providers {
             if p.id.is_empty() || p.id.contains('/') {
                 return Err(format!("provider id {:?} must be non-empty, without '/'", p.id));
             }
             let api_key = match &p.api_key_env {
-                Some(name) => Some(env(name).filter(|k| !k.is_empty()).ok_or_else(|| format!("{name} is not set (provider {})", p.id))?),
+                Some(name) => match env(name).filter(|k| !k.is_empty()) {
+                    Some(key) => Some(key),
+                    None => {
+                        skipped.push(format!("{name} is not set: provider {} left out", p.id));
+                        keyless.extend(p.models.iter().map(|m| format!("{}/{}", p.id, m.id)));
+                        continue;
+                    }
+                },
                 None => None,
             };
             let base_url = match (p.kind, p.base_url) {
@@ -180,12 +192,17 @@ impl Ai {
                 });
             }
         }
-        if let Some(d) = &file.default
+        let mut default = file.default;
+        if let Some(d) = &default
             && !models.iter().any(|m| &m.key == d)
         {
-            return Err(format!("the default model {d} isn't one of the providers' models"));
+            if !keyless.contains(d) {
+                return Err(format!("the default model {d} isn't one of the providers' models"));
+            }
+            // Its provider has no key: the first model that is there instead.
+            default = None;
         }
-        Ok(Ai { models, default: file.default, http: http_client() })
+        Ok(Ai { models, default, skipped, http: http_client() })
     }
 
     pub fn list(&self) -> Vec<AiModel> {
@@ -429,11 +446,23 @@ mod tests {
 
     #[test]
     fn bad_configurations_are_refused() {
-        assert!(Ai::parse(CONFIG, |_| None).err().unwrap().contains("KEY is not set"));
         let wrong_default = CONFIG.replace("local/llava\"", "local/nope\"");
         assert!(Ai::parse(&wrong_default, |_| Some("k".into())).err().unwrap().contains("default"));
         assert!(Ai::parse("{", |_| None).is_err());
         assert!(Ai::parse("{}", |_| None).unwrap().pick(None).is_none(), "no models");
+    }
+
+    #[test]
+    fn providers_without_their_key_are_left_out() {
+        let ai = Ai::parse(CONFIG, |_| None).unwrap();
+        assert_eq!(ai.list().len(), 1);
+        assert!(ai.skipped[0].contains("KEY is not set"));
+        // The default being one of the left-out models: the first one there.
+        let anthropic_default = CONFIG.replace("local/llava\"", "anthropic/claude-opus-5-5\"");
+        let ai = Ai::parse(&anthropic_default, |_| None).unwrap();
+        assert_eq!(ai.default_key().as_deref(), Some("local/llava"));
+        let only_keyed = r#"{"providers": [{ "id": "a", "kind": "anthropic", "api_key_env": "KEY", "models": [{ "id": "m" }] }]}"#;
+        assert!(Ai::parse(only_keyed, |_| Some(String::new())).unwrap().list().is_empty(), "an empty key is no key");
     }
 
     #[test]

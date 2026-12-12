@@ -55,6 +55,9 @@ async fn serve() -> Result<(), String> {
     let mut state = AppState::new(connect().await?, public_url);
     state.tablet_bundle = std::env::var_os("NIB_TABLET_BUNDLE").map(Into::into);
     state.ai = std::sync::Arc::new(nib_server::ai::Ai::from_env()?);
+    for warning in &state.ai.skipped {
+        eprintln!("nib-server: AI: {warning}");
+    }
     let models = state.ai.list();
     if models.is_empty() {
         eprintln!("nib-server: no AI models set up (NIB_AI_CONFIG): the Ask brush can't answer");

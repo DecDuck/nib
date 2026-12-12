@@ -21,7 +21,8 @@ ingress in production.
 
 ```sh
 docker compose up -d                 # Postgres 18 on localhost:5432 (NIB_PG_PORT to change)
-cp .env.example .env                 # DATABASE_URL, BIND_ADDR, PUBLIC_URL
+cp .env.example .env                 # DATABASE_URL, BIND_ADDR, PUBLIC_URL, the Ask brush's key
+cp ai.example.json ai.json           # the Ask brush's models (optional; see "Ask: language models")
 cargo run -p nib-server -- add-user you@example.com "Your Name" --admin   # asks for a password
 cargo run -p nib-server              # http://127.0.0.1:3000/api, spec at /api/openapi.json
 cd web && pnpm install && pnpm dev   # http://localhost:3001: use this
@@ -114,7 +115,8 @@ conversations: `ai.rs` (models and providers), `ask.rs` (the endpoints), table `
   providers, each with its models, and the `default`. Two kinds of provider: `anthropic` (the Messages API) and
   `openai`, any server with OpenAI's chat completions API (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Gemini's
   compatible endpoint, ...); `base_url` points at it. A provider's `api_key_env` names the environment variable with
-  its key, so the file holds no secrets. Per model: `label`, `max_tokens` (default 4096) and, for Anthropic,
+  its key, so the file holds no secrets; while that variable is unset or empty the provider is left out (the server
+  says so as it starts), and with no models left the tablet hides the Ask brush. Per model: `label`, `max_tokens` (default 4096) and, for Anthropic,
   `effort` and `fallbacks` (if the model declines, the API answers with another; only for models that support it).
   The model must read images. With no file, there are no models and Ask answers that it can't.
 

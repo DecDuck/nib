@@ -64,7 +64,8 @@ pub struct Brush {
     pub highlight: bool,
 }
 
-/// Same order as `Tools.brushes` in ui/apps/notebook/notebook.slint.
+/// Same order as `Tools.brushes` in ui/apps/notebook/notebook.slint, then
+/// `Tools.ask`.
 pub const BRUSHES: [Brush; 7] = [
     // Ballpoint: pressure-sensitive.
     Brush { min_radius: 1.5, max_radius: 4.5, nib: None, highlight: false },

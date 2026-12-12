@@ -284,7 +284,9 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   pen ink; on a Ruled page it sits on the lines. It is ordinary ink: saved, erasable, selectable. The first Ask
   stroke moves to a new layer (unless the current one is empty), and asking stays on it until a layer is picked
   or changed. Writing pauses while the pen is down, and a new question waits for the reply. Problems (not signed
-  in, no model set up) are written the same way, in grey. Each notebook or document is one conversation: its thread
+  in, no model set up) are written the same way, in grey. The brush is listed only when the server has a model:
+  opening a file asks (`GET /ai/models`, `check_ask` in `run.rs`); signed out, no models or an older server hide it
+  (and a pen on Ask goes back to the ballpoint), an unreachable server leaves it as it was. Each notebook or document is one conversation: its thread
   id is kept in the file (`.ink` version 4, notes version 2) and given out the first time something is asked.
   The reply being written is nib's one animation: it is content.
 - Layers: up to 8 per notebook, bottom first. New ink, the eraser and select work on the current layer only,

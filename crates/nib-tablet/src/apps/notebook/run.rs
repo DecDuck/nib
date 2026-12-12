@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use slint::{Global as _, Model as _};
+use slint::{ComponentHandle as _, Global as _, Model as _};
 
 use super::ask::{ASK_BRUSH, Ask, Context, new_thread};
 use super::file::Thread;
@@ -13,6 +13,7 @@ use super::reader::Reader;
 use super::{NOTEBOOK_EXT, Notebook, ReaderOp, Requests, Template, is_document};
 use crate::app::{AppWindow, LayerRow, NotebookUi, Palette};
 use crate::apps::{App, AppCx, Launch};
+use crate::cloud::Fail;
 use crate::display::InputEvent;
 use crate::drawing::{BRUSHES, SelectMode, Tip};
 use crate::ink::Layer;
@@ -55,6 +56,34 @@ pub fn tip(window: &AppWindow) -> Tip {
 fn asking(window: &AppWindow) -> bool {
     let ui = NotebookUi::get(window);
     ui.get_brush_index() as usize == ASK_BRUSH && !ui.get_eraser() && !ui.get_select_tool()
+}
+
+/// List the Ask brush only if the server has a language model to ask: not
+/// signed in, a server without models, or one too old to know of them hide
+/// it (and put the pen back to the first brush if it was the Ask brush). An
+/// unreachable server leaves it as it was.
+fn check_ask(cx: &mut AppCx) {
+    let cloud = cx.cloud();
+    let weak = cx.ui().as_weak();
+    let show = move |available: bool| {
+        let Some(window) = weak.upgrade() else { return };
+        let ui = NotebookUi::get(&window);
+        ui.set_ask_available(available);
+        if !available && ui.get_brush_index() as usize == ASK_BRUSH {
+            ui.set_brush_index(0);
+        }
+    };
+    if !cloud.signed_in() {
+        return show(false);
+    }
+    cloud.call(
+        |client| async move { client.ai_models().send().await.map(|r| r.into_inner()).map_err(Fail::from) },
+        move |result| match result {
+            Ok(models) => show(!models.models.is_empty()),
+            Err(Fail::Unreachable(_)) => {}
+            Err(_) => show(false),
+        },
+    );
 }
 
 /// The selected colour, which new strokes dry to.
@@ -227,6 +256,7 @@ impl App for NotebookApp {
         };
         let ui = NotebookUi::get(cx.ui());
         reset_tools(&ui);
+        check_ask(cx);
         ui.set_title(title(&path).into());
         if self.open_path() == Some(path.as_str()) {
             return;

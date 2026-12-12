@@ -32,7 +32,7 @@ use crate::geom::DirtyRect;
 use crate::ink::Pt;
 use crate::pixel::Bgrx;
 
-/// The Ask brush's place in `BRUSHES` (drawing.rs) and `Tools.brushes`.
+/// The Ask brush's place in `BRUSHES` (drawing.rs): `Tools.ask-index`.
 pub const ASK_BRUSH: usize = 6;
 /// How long the pen rests before the question is sent.
 pub const PAUSE: Duration = Duration::from_secs(2);

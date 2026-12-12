@@ -1,0 +1,14 @@
+{
+  "default": "anthropic/claude-opus-5-5",
+  "providers": [
+    {
+      "id": "anthropic",
+      "kind": "anthropic",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "models": [
+        { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "effort": "low", "fallbacks": true },
+        { "id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "effort": "low" }
+      ]
+    }
+  ]
+}
