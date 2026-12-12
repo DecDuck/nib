@@ -76,7 +76,8 @@ struct ModelConfig {
     label: Option<String>,
     #[serde(default)]
     max_tokens: Option<u32>,
-    /// Anthropic: `output_config.effort` (low, medium, high, ...).
+    /// Anthropic: `output_config.effort` (low, medium, high, ...); OpenAI-style:
+    /// `reasoning_effort` (minimal, low, medium, high), for reasoning models.
     #[serde(default)]
     effort: Option<String>,
     /// Anthropic: if the model declines, let the API answer with another
@@ -173,7 +174,7 @@ impl Ai {
             let base_url = match (p.kind, p.base_url) {
                 (_, Some(url)) => url.trim_end_matches('/').to_string(),
                 (Kind::Anthropic, None) => "https://api.anthropic.com".to_string(),
-                (Kind::Openai, None) => "https://api.openai.com/v1".to_string(),
+                (Kind::Openai, None) => OPENAI.to_string(),
             };
             let provider = Arc::new(Provider { kind: p.kind, base_url, api_key });
             for m in p.models {
@@ -336,6 +337,9 @@ fn anthropic_body(model: &Model, prompt: &Prompt) -> Value {
     body
 }
 
+/// OpenAI's own API, the default `base_url` for an `openai` provider.
+const OPENAI: &str = "https://api.openai.com/v1";
+
 fn openai_body(model: &Model, prompt: &Prompt) -> Value {
     let mut messages = vec![json!({ "role": "system", "content": prompt.system })];
     for t in prompt.history {
@@ -349,7 +353,15 @@ fn openai_body(model: &Model, prompt: &Prompt) -> Value {
             { "type": "text", "text": prompt.text },
         ],
     }));
-    json!({ "model": model.id, "max_tokens": model.max_tokens, "stream": true, "messages": messages })
+    let mut body = json!({ "model": model.id, "stream": true, "messages": messages });
+    // OpenAI's own API refuses `max_tokens` for its reasoning models; other
+    // servers with this API know only `max_tokens`.
+    let limit = if model.provider.base_url.starts_with(OPENAI) { "max_completion_tokens" } else { "max_tokens" };
+    body[limit] = model.max_tokens.into();
+    if let Some(effort) = &model.effort {
+        body["reasoning_effort"] = effort.as_str().into();
+    }
+    body
 }
 
 #[derive(Debug, PartialEq)]
@@ -478,6 +490,13 @@ mod tests {
         let o = openai_body(ai.get("local/llava").unwrap(), &prompt);
         assert_eq!(o["messages"][0]["role"], "system");
         assert_eq!(o["messages"][3]["content"][0]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(o["max_tokens"], 4096);
+        assert!(o.get("max_completion_tokens").is_none() && o.get("reasoning_effort").is_none());
+        let openai = r#"{"providers": [{ "id": "openai", "kind": "openai", "models": [{ "id": "m", "effort": "low" }] }]}"#;
+        let ai = Ai::parse(openai, |_| None).unwrap();
+        let o = openai_body(ai.get("openai/m").unwrap(), &prompt);
+        assert_eq!((&o["max_completion_tokens"], &o["reasoning_effort"]), (&json!(4096), &json!("low")));
+        assert!(o.get("max_tokens").is_none());
     }
 
     #[test]

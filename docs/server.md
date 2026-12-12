@@ -116,8 +116,10 @@ conversations: `ai.rs` (models and providers), `ask.rs` (the endpoints), table `
   `openai`, any server with OpenAI's chat completions API (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Gemini's
   compatible endpoint, ...); `base_url` points at it. A provider's `api_key_env` names the environment variable with
   its key, so the file holds no secrets; while that variable is unset or empty the provider is left out (the server
-  says so as it starts), and with no models left the tablet hides the Ask brush. Per model: `label`, `max_tokens` (default 4096) and, for Anthropic,
-  `effort` and `fallbacks` (if the model declines, the API answers with another; only for models that support it).
+  says so as it starts), and with no models left the tablet hides the Ask brush. Per model: `label`, `max_tokens` (default 4096; sent to OpenAI's own API as
+  `max_completion_tokens`, which also counts a reasoning model's thinking, so give those more), `effort` (Anthropic's
+  effort; for `openai` providers `reasoning_effort`, only for reasoning models) and, for Anthropic, `fallbacks` (if
+  the model declines, the API answers with another; only for models that support it).
   The model must read images. With no file, there are no models and Ask answers that it can't.
 
   ```json
