@@ -55,24 +55,26 @@ async function changePassword(event: FormSubmitEvent<typeof pw>) {
   }
 }
 
-// The model the notebook's Ask brush writes to. '' is the server's default.
+// The model the notebook's Ask brush writes to. DEFAULT is the server's default: the
+// select can't have an empty value, and model ids always have a '/', so it can't clash.
+const DEFAULT = 'default'
 const { data: models } = await useAsyncData('ai-models', () => api<AiModels>('/ai/models'))
 const modelItems = computed(() => {
   const all = models.value?.models ?? []
   const fallback = all.find(m => m.id === models.value?.default)
   return [
-    { label: fallback ? `Default (${fallback.label})` : 'Default', value: '' },
+    { label: fallback ? `Default (${fallback.label})` : 'Default', value: DEFAULT },
     ...all.map(m => ({ label: m.label, value: m.id }))
   ]
 })
 const model = computed({
-  get: () => models.value?.selected ?? '',
+  get: () => models.value?.selected ?? DEFAULT,
   set: (value: string) => pickModel(value)
 })
 
 async function pickModel(value: string) {
   try {
-    models.value = await api<AiModels>('/me/model', { method: 'PUT', body: { model: value || null } })
+    models.value = await api<AiModels>('/me/model', { method: 'PUT', body: { model: value === DEFAULT ? null : value } })
     toast.add({ title: 'Ask model saved', icon: 'i-lucide-check' })
   } catch (err) {
     toast.add({ title: errorMessage(err), color: 'error', icon: 'i-lucide-circle-alert' })
