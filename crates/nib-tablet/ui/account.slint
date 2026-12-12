@@ -65,15 +65,6 @@ export component AccountPane inherits VerticalLayout {
             action: Account.server == "" ? "Set" : "Change";
             action-clicked => { Account.edit-server(); }
         }
-        // Servers that announce themselves here: one tap instead of typing.
-        if Account.found.length > 0: VerticalLayout {
-            Note { text: "On this network"; }
-            for url[i] in Account.found: Line {
-                title: url;
-                action: "Use";
-                action-clicked => { Account.use-found(i); }
-            }
-        }
         if Account.message != "": Text { text: Account.message; font-size: Theme.font-body; wrap: word-wrap; }
         Note { text: "Sign in to your nib server. You confirm it on your phone or computer: nothing to type here."; }
         HorizontalLayout {

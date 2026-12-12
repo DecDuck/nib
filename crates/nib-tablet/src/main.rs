@@ -11,7 +11,6 @@ mod clock;
 mod calls;
 mod cloud;
 mod cloud_ui;
-mod discover;
 mod display;
 mod drawing;
 mod event_loop;

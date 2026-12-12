@@ -345,11 +345,6 @@ fn screenshots() {
     shot("06g-account-signed-in", vec![]);
     ui.set_settings_section(8);
     shot("06h-about", vec![]);
-    ui.set_settings_section(7);
-    account.set_state("signed-out".into());
-    account.set_server("".into());
-    account.set_found(slint::ModelRc::from(std::rc::Rc::new(slint::VecModel::from(vec![slint::SharedString::from("nas.local:3001")]))));
-    shot("06i-account-found", vec![]);
     let notebook = |name: &str| app::Entry { id: "notebook".into(), name: name.into(), icon: "notebook".into(), kind: "app".into() };
     let nb = NotebookUi::get(ui);
     ui.invoke_open(notebook("Daily notes"));

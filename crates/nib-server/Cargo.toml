@@ -9,7 +9,6 @@ default-run = "nib-server"
 argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
-mdns-sd.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
 oasgen.workspace = true

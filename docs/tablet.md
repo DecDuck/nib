@@ -317,9 +317,6 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   waits on the network. TLS is rustls with the `ring` provider (aws-lc-rs needs cmake and more to cross-compile) and
   webpki-roots, so it doesn't depend on the device's CA store. A 401 signs the tablet out; an unreachable server keeps
   the account and says so. About shows the server and the email signed in to it.
-- Finding a server (`discover.rs`): while signed out, opening the pane looks for nib servers on the network for 5 s
-  (mDNS `_nib._tcp`, which nib-server advertises with `NIB_MDNS`). Each one found is a line with a Use button under
-  the server line; no "searching" state, since it would be a refresh for nothing when there is none.
 - Apps and the server (`calls.rs`): `cx.cloud()` is the server as the signed-in tablet. `call(request, done)` runs
   `request` (an async closure given a `nib_client::Client` that sends the device token) on a network thread of its
   own ("nib-calls"), each call a tokio task so a long one doesn't hold up the others, and runs `done` with the result

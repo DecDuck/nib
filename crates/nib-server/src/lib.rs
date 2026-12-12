@@ -1,6 +1,5 @@
 pub mod auth;
 pub mod devices;
-pub mod discovery;
 pub mod error;
 pub mod install;
 pub mod models;

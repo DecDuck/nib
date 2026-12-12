@@ -40,7 +40,6 @@ the first line of stdin. It is the only way to make the first admin; after that 
 | `BIND_ADDR` | `127.0.0.1:3000` | Where the server listens |
 | `PUBLIC_URL` | `http://<BIND_ADDR>` | Where people reach nib: the web UI (`http://localhost:3001` in development). The tablet shows `<PUBLIC_URL>/link` next to its code, and install links point here |
 | `NIB_TABLET_BUNDLE` | (none) | A `.tar.gz` of what `scripts/tablet/deploy.sh` copies to `/home/root/nib` (`scripts/tablet/build.sh` makes it: `nib-tablet-bundle.tar.gz`). Install links install it as well as signing in |
-| `NIB_MDNS` | off | Set (to anything but `0` or `false`) to tell tablets on the same network where nib is: see [Finding the server](#finding-the-server) |
 
 ## Users and tokens
 
@@ -121,13 +120,6 @@ plain axum (`install.rs`), not in the spec: it serves shell, and a used or expir
 `cargo test -p nib-server` has unit tests that need no database. `cargo test -p nib-e2e` needs `docker compose up -d`
 and `DATABASE_URL`: each `#[sqlx::test]` gets a fresh database with the migrations applied, starts the server on a free
 port, and drives it through `nib-client`.
-
-## Finding the server
-
-With `NIB_MDNS` set, nib-server advertises the mDNS (Bonjour) service `_nib._tcp` with `PUBLIC_URL` in a `url` TXT
-record (`discovery.rs`). A signed-out tablet looks for it for a few seconds whenever Settings > Sync & account opens,
-and lists what it finds under the server line, each with a Use button. It only works on the tablet's own network: a
-server at home or on a NAS, run directly or in Docker with host networking. Leave it off in a cluster.
 
 ## Not done yet
 
