@@ -198,7 +198,11 @@ impl Ai {
             && !models.iter().any(|m| &m.key == d)
         {
             if !keyless.contains(d) {
-                return Err(format!("the default model {d} isn't one of the providers' models"));
+                let hint = match models.iter().find(|m| m.id == *d) {
+                    Some(m) => format!(" (models are named <provider>/<model>: did you mean {}?)", m.key),
+                    None => String::new(),
+                };
+                return Err(format!("the default model {d} isn't one of the providers' models{hint}"));
             }
             // Its provider has no key: the first model that is there instead.
             default = None;
@@ -460,6 +464,8 @@ mod tests {
     fn bad_configurations_are_refused() {
         let wrong_default = CONFIG.replace("local/llava\"", "local/nope\"");
         assert!(Ai::parse(&wrong_default, |_| Some("k".into())).err().unwrap().contains("default"));
+        let bare_default = CONFIG.replace("\"local/llava\"", "\"llava\"");
+        assert!(Ai::parse(&bare_default, |_| Some("k".into())).err().unwrap().contains("did you mean local/llava?"));
         assert!(Ai::parse("{", |_| None).is_err());
         assert!(Ai::parse("{}", |_| None).unwrap().pick(None).is_none(), "no models");
     }
