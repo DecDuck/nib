@@ -8,34 +8,6 @@ pub struct HealthResponse {
     pub status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
-pub struct Notebook {
-    pub id: Uuid,
-    pub title: String,
-    pub page_count: u32,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
-pub struct CreateNotebookRequest {
-    pub title: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
-pub struct ListNotebooksQuery {
-    pub search: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
-pub struct ListNotebooksResponse {
-    pub notebooks: Vec<Notebook>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
-pub struct DeleteNotebookResponse {
-    pub deleted: bool,
-}
-
 /// What a user may do. Admins manage users; everyone else only themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, OaSchema, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +44,25 @@ pub struct LoginResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
 pub struct Revoked {
     pub revoked: bool,
+}
+
+/// Change your own password.
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+/// Set another user's password. Admins only.
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct SetPasswordRequest {
+    pub new_password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct PasswordChanged {
+    /// Password sign-ins ended by the change (devices stay signed in).
+    pub sessions_ended: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]

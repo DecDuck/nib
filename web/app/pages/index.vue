@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { TableColumn } from '@nuxt/ui'
-import type { Device, ListDevicesResponse } from '~/composables/api'
+import type { FormError, FormSubmitEvent, TableColumn } from '@nuxt/ui'
+import type { Device, ListDevicesResponse, PasswordChanged } from '~/composables/api'
 
 useHead({ title: 'Overview' })
 
@@ -17,6 +17,43 @@ const columns: TableColumn<Device>[] = [
   { accessorKey: 'last_used_at', header: 'Last seen' },
   { id: 'actions', header: '' }
 ]
+
+// Changing your password.
+const pw = reactive({ current: '', next: '', again: '' })
+const pwError = ref('')
+const pwSaving = ref(false)
+
+function validatePassword(s: typeof pw): FormError[] {
+  const errors: FormError[] = []
+  if (!s.current) errors.push({ name: 'current', message: 'Required' })
+  if (s.next.length < 8) errors.push({ name: 'next', message: 'At least 8 characters' })
+  if (s.again !== s.next) errors.push({ name: 'again', message: 'Not the same as the new password' })
+  return errors
+}
+
+async function changePassword(event: FormSubmitEvent<typeof pw>) {
+  pwError.value = ''
+  pwSaving.value = true
+  try {
+    const res = await api<PasswordChanged>('/me/password', {
+      method: 'POST',
+      body: { current_password: event.data.current, new_password: event.data.next }
+    })
+    Object.assign(pw, { current: '', next: '', again: '' })
+    const others = res.sessions_ended === 1 ? '1 other browser was' : `${res.sessions_ended} other browsers were`
+    toast.add({
+      title: 'Password changed',
+      description: res.sessions_ended ? `${others} signed out. Your tablets stay signed in.` : 'Your tablets stay signed in.',
+      icon: 'i-lucide-check'
+    })
+  } catch (err) {
+    pwError.value = (err as { status?: number }).status === 429
+      ? 'Too many wrong passwords. Try again in 15 minutes.'
+      : errorMessage(err)
+  } finally {
+    pwSaving.value = false
+  }
+}
 
 const revoking = ref<Device | null>(null)
 
@@ -73,6 +110,68 @@ async function revoke() {
               class="capitalize"
             />
           </div>
+        </UPageCard>
+
+        <UPageCard
+          title="Password"
+          description="Changing it signs you out in your other browsers. Your tablets stay signed in."
+          variant="subtle"
+        >
+          <UForm
+            :state="pw"
+            :validate="validatePassword"
+            :validate-on="['blur']"
+            class="flex max-w-sm flex-col gap-4"
+            @submit="changePassword"
+          >
+            <UFormField
+              name="current"
+              label="Current password"
+            >
+              <UInput
+                v-model="pw.current"
+                type="password"
+                autocomplete="current-password"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField
+              name="next"
+              label="New password"
+            >
+              <UInput
+                v-model="pw.next"
+                type="password"
+                autocomplete="new-password"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField
+              name="again"
+              label="New password again"
+            >
+              <UInput
+                v-model="pw.again"
+                type="password"
+                autocomplete="new-password"
+                class="w-full"
+              />
+            </UFormField>
+            <UAlert
+              v-if="pwError"
+              :title="pwError"
+              color="error"
+              variant="subtle"
+              icon="i-lucide-circle-alert"
+            />
+            <div>
+              <UButton
+                type="submit"
+                label="Change password"
+                :loading="pwSaving"
+              />
+            </div>
+          </UForm>
         </UPageCard>
 
         <UPageCard

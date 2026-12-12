@@ -72,6 +72,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description Change your own password. Needs the current one (and counts against the
+         *     limit on wrong passwords). Your other password sign-ins end; this one and
+         *     your devices stay.
+         */
+        post: operations["change_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users": {
         parameters: {
             query?: never;
@@ -105,6 +126,26 @@ export interface paths {
          *     can't remove themselves (so there is always one left).
          */
         delete: operations["delete_user"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/{id}/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * @description Set a user's password (they forgot it). Admins only; their password
+         *     sign-ins end, their devices stay.
+         */
+        put: operations["set_password"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -212,42 +253,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/notebooks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description List notebooks, optionally filtering by title substring. */
-        get: operations["list_notebooks"];
-        put?: never;
-        /** @description Create a new notebook. */
-        post: operations["create_notebook"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/notebooks/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Fetch a single notebook by ID. */
-        get: operations["get_notebook"];
-        put?: never;
-        post?: never;
-        /** @description Delete a notebook by ID. */
-        delete: operations["delete_notebook"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -255,20 +260,19 @@ export interface components {
         ApproveDeviceRequest: {
             user_code: string;
         };
+        /** @description Change your own password. */
+        ChangePasswordRequest: {
+            current_password: string;
+            new_password: string;
+        };
         CreateDeviceCodeRequest: {
             label: string;
-        };
-        CreateNotebookRequest: {
-            title: string;
         };
         CreateUserRequest: {
             email: string;
             name: string;
             password: string;
             role?: components["schemas"]["Role"];
-        };
-        DeleteNotebookResponse: {
-            deleted: boolean;
         };
         /** @description A device signed in to the caller's account. */
         Device: {
@@ -323,12 +327,6 @@ export interface components {
         ListDevicesResponse: {
             devices: components["schemas"]["Device"][];
         };
-        ListNotebooksQuery: {
-            search?: string | null;
-        };
-        ListNotebooksResponse: {
-            notebooks: components["schemas"]["Notebook"][];
-        };
         ListUsersResponse: {
             users: components["schemas"]["User"][];
         };
@@ -341,19 +339,18 @@ export interface components {
             token: string;
             user: components["schemas"]["User"];
         };
-        Notebook: {
-            /** Format: uuid */
-            id: string;
-            title: string;
-            page_count: number;
-            /** Format: date-time */
-            created_at: string;
+        PasswordChanged: {
+            sessions_ended: number;
         };
         Revoked: {
             revoked: boolean;
         };
         /** @enum {string} */
         Role: "admin" | "user";
+        /** @description Set another user's password. Admins only. */
+        SetPasswordRequest: {
+            new_password: string;
+        };
         User: {
             /** Format: uuid */
             id: string;
@@ -456,6 +453,30 @@ export interface operations {
             };
         };
     };
+    change_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordChanged"];
+                };
+            };
+        };
+    };
     list_users: {
         parameters: {
             query?: never;
@@ -518,6 +539,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Revoked"];
+                };
+            };
+        };
+    };
+    set_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordChanged"];
                 };
             };
         };
@@ -656,96 +703,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstallLink"];
-                };
-            };
-        };
-    };
-    list_notebooks: {
-        parameters: {
-            query?: {
-                search?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ListNotebooksResponse"];
-                };
-            };
-        };
-    };
-    create_notebook: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateNotebookRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Notebook"];
-                };
-            };
-        };
-    };
-    get_notebook: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Notebook"];
-                };
-            };
-        };
-    };
-    delete_notebook: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeleteNotebookResponse"];
                 };
             };
         };

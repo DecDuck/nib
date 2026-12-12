@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "update users set password_hash = $2 where id = $1 returning email",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "email"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "defa7a3dd10e5b09a7e9e78f1c0765fbf04f119646f4c763251d547a907d6a88"
+}

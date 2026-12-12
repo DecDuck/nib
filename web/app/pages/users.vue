@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FormError, FormSubmitEvent, SelectItem, TableColumn } from '@nuxt/ui'
-import type { CreateUserRequest, ListUsersResponse, Role, User } from '~/composables/api'
+import type { CreateUserRequest, ListUsersResponse, PasswordChanged, Role, User } from '~/composables/api'
 
 definePageMeta({ admin: true })
 useHead({ title: 'Users' })
@@ -56,6 +56,39 @@ async function add(event: FormSubmitEvent<typeof form>) {
     await refresh()
   } catch (err) {
     formError.value = errorMessage(err)
+  } finally {
+    saving.value = false
+  }
+}
+
+// Setting someone's password (they forgot theirs).
+const resetting = ref<User | null>(null)
+const reset = reactive({ password: '' })
+const resetError = ref('')
+
+function validateReset(s: typeof reset): FormError[] {
+  return s.password.length < 8 ? [{ name: 'password', message: 'At least 8 characters' }] : []
+}
+
+function openReset(user: User) {
+  reset.password = ''
+  resetError.value = ''
+  resetting.value = user
+}
+
+async function setPassword(event: FormSubmitEvent<typeof reset>) {
+  const user = resetting.value
+  if (!user) {
+    return
+  }
+  resetError.value = ''
+  saving.value = true
+  try {
+    await api<PasswordChanged>(`/users/${user.id}/password`, { method: 'PUT', body: { new_password: event.data.password } })
+    toast.add({ title: `New password for ${user.email}`, description: 'Tell them it, and to change it.', icon: 'i-lucide-check' })
+    resetting.value = null
+  } catch (err) {
+    resetError.value = errorMessage(err)
   } finally {
     saving.value = false
   }
@@ -133,9 +166,18 @@ async function remove() {
           />
         </template>
         <template #actions-cell="{ row }">
-          <div class="flex justify-end">
+          <div
+            v-if="row.original.id !== me?.id"
+            class="flex justify-end gap-2"
+          >
             <UButton
-              v-if="row.original.id !== me?.id"
+              label="Set password"
+              color="neutral"
+              variant="outline"
+              size="sm"
+              @click="openReset(row.original)"
+            />
+            <UButton
               label="Remove"
               color="neutral"
               variant="outline"
@@ -149,7 +191,7 @@ async function remove() {
       <UModal
         v-model:open="adding"
         title="Add user"
-        description="They sign in with this email and password, and can change neither yet."
+        description="They sign in with this email and password, and can change the password themselves."
       >
         <template #body>
           <UForm
@@ -221,6 +263,58 @@ async function remove() {
               type="submit"
               form="add-user"
               label="Add user"
+              :loading="saving"
+            />
+          </div>
+        </template>
+      </UModal>
+
+      <UModal
+        :open="!!resetting"
+        :title="`Set a password for ${resetting?.name}`"
+        description="For when they forgot theirs. They are signed out of the web UI everywhere; their tablets stay signed in."
+        @update:open="(open: boolean) => { if (!open) resetting = null }"
+      >
+        <template #body>
+          <UForm
+            id="set-password"
+            :state="reset"
+            :validate="validateReset"
+            class="flex flex-col gap-4"
+            @submit="setPassword"
+          >
+            <UFormField
+              name="password"
+              label="New password"
+            >
+              <UInput
+                v-model="reset.password"
+                type="password"
+                autocomplete="new-password"
+                class="w-full"
+              />
+            </UFormField>
+            <UAlert
+              v-if="resetError"
+              :title="resetError"
+              color="error"
+              variant="subtle"
+              icon="i-lucide-circle-alert"
+            />
+          </UForm>
+        </template>
+        <template #footer>
+          <div class="flex w-full justify-end gap-2">
+            <UButton
+              label="Cancel"
+              color="neutral"
+              variant="ghost"
+              @click="resetting = null"
+            />
+            <UButton
+              type="submit"
+              form="set-password"
+              label="Set password"
               :loading="saving"
             />
           </div>

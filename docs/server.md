@@ -58,6 +58,11 @@ the first line of stdin. It is the only way to make the first admin; after that 
   - **device**: from the tablet sign-in below; doesn't expire; listed at `GET /devices` and revoked with
     `DELETE /devices/{id}`.
 - Removing a user removes their tokens and devices with them.
+- Passwords: `POST /me/password` changes your own (with the current one, which counts against the limit below);
+  your other password sign-ins end, the one you made it from and your devices stay. Admins set anyone's with
+  `PUT /users/{id}/password` (they forgot it), which ends all their password sign-ins and lifts the limit; the CLI
+  does the same for a locked-out admin: `nib-server set-password <email>`. Devices never held the password, so they
+  stay signed in either way.
 - Wrong passwords are limited per email: after 5 in 15 minutes, signing in as that email gets 429 until the oldest
   leaves the window, even with the right password (`users::sign_in`, the `login_failures` table). Per email, not per
   address, because behind a proxy every request can share one; the cost is that someone guessing can keep a user out
@@ -123,8 +128,7 @@ port, and drives it through `nib-client`.
 
 ## Not done yet
 
-- No way to change a password, name or role except removing and adding the user.
-- The `/notebooks` endpoints are the original in-memory placeholders: not in Postgres, and they need no sign-in.
+- No way to change a name or role except removing and adding the user.
 - Postgres over TLS: sqlx is built without TLS, which suits a database inside the cluster. A managed database that
   insists on TLS needs sqlx's `tls-rustls` feature.
 

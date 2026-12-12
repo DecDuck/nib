@@ -14,8 +14,10 @@ use tokio::net::TcpListener;
 
 const USAGE: &str = "usage:
   nib-server                                   serve the API
-  nib-server add-user <email> <name> [--admin] add a user; the password is read
-                                               from NIB_PASSWORD or the first line of stdin";
+  nib-server add-user <email> <name> [--admin] add a user
+  nib-server set-password <email>              give a user a new password, ending their
+                                               password sign-ins (not their devices)
+The password is read from NIB_PASSWORD or the first line of stdin.";
 
 fn main() {
     // Before the runtime starts any threads (see `load_dotenv`).
@@ -26,6 +28,7 @@ fn main() {
         match args.first().map(String::as_str) {
             None | Some("serve") => serve().await,
             Some("add-user") => add_user(&args[1..]).await,
+            Some("set-password") => set_password(&args[1..]).await,
             Some(_) => Err(USAGE.to_string()),
         }
     });
@@ -56,19 +59,36 @@ async fn serve() -> Result<(), String> {
     axum::serve(listener, app).await.map_err(|e| format!("server error: {e}"))
 }
 
+/// From `NIB_PASSWORD`, or the first line of stdin.
+fn read_password() -> Result<String, String> {
+    if let Ok(p) = std::env::var("NIB_PASSWORD") {
+        return Ok(p);
+    }
+    eprintln!("password:");
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+async fn set_password(args: &[String]) -> Result<(), String> {
+    let [email] = args else { return Err(USAGE.to_string()) };
+    let password = read_password()?;
+    let db = connect().await?;
+    let id = sqlx::query_scalar!("select id from users where email = $1", email.trim().to_lowercase())
+        .fetch_optional(&db)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no user {email}"))?;
+    let ended = users::update_password(&db, id, &password, None).await.map_err(|e| format!("{e:?}"))?.unwrap_or(0);
+    eprintln!("new password for {email}; {ended} password sign-in(s) ended");
+    Ok(())
+}
+
 async fn add_user(args: &[String]) -> Result<(), String> {
     let admin = args.iter().any(|a| a == "--admin");
     let rest: Vec<&String> = args.iter().filter(|a| *a != "--admin").collect();
     let [email, name] = rest[..] else { return Err(USAGE.to_string()) };
-    let password = match std::env::var("NIB_PASSWORD") {
-        Ok(p) => p,
-        Err(_) => {
-            eprintln!("password:");
-            let mut line = String::new();
-            std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
-            line.trim_end_matches(['\r', '\n']).to_string()
-        }
-    };
+    let password = read_password()?;
     let role = if admin { Role::Admin } else { Role::User };
     let user = users::create(&connect().await?, email, name, &password, role).await.map_err(|e| format!("{e:?}"))?;
     eprintln!("added {} ({:?})", user.email, user.role);

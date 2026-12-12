@@ -8,7 +8,10 @@ use uuid::Uuid;
 
 use crate::auth::{self, Admin, CurrentUser};
 use crate::error::{ApiError, is_unique_violation};
-use crate::models::{CreateUserRequest, ListUsersResponse, LoginRequest, LoginResponse, Revoked, Role, User};
+use crate::models::{
+    ChangePasswordRequest, CreateUserRequest, ListUsersResponse, LoginRequest, LoginResponse, PasswordChanged, Revoked,
+    Role, SetPasswordRequest, User,
+};
 use crate::state::AppState;
 
 pub const MIN_PASSWORD: usize = 8;
@@ -23,9 +26,7 @@ pub async fn create(db: &PgPool, email: &str, name: &str, password: &str, role: 
     if name.is_empty() {
         return Err(ApiError::BadRequest("name is required".into()));
     }
-    if password.chars().count() < MIN_PASSWORD {
-        return Err(ApiError::BadRequest(format!("password must be at least {MIN_PASSWORD} characters")));
-    }
+    check_new_password(password)?;
     let hash = auth::hash_password(password.to_string()).await?;
     sqlx::query_as!(
         User,
@@ -43,6 +44,42 @@ pub async fn create(db: &PgPool, email: &str, name: &str, password: &str, role: 
         true => ApiError::Conflict(format!("{email} already has an account")),
         false => e.into(),
     })
+}
+
+fn check_new_password(password: &str) -> Result<(), ApiError> {
+    if password.chars().count() < MIN_PASSWORD {
+        return Err(ApiError::BadRequest(format!("password must be at least {MIN_PASSWORD} characters")));
+    }
+    Ok(())
+}
+
+/// Give user `id` a new password, and end their password sign-ins but
+/// `keep` (the session the change was made from). Devices stay signed in:
+/// they never had the password. Clears the email's failed sign-ins, so a
+/// reset also lifts the limit. Shared by the API and
+/// `nib-server set-password`. The number of sessions ended; `None` when there
+/// is no such user.
+pub async fn update_password(db: &PgPool, id: Uuid, password: &str, keep: Option<Uuid>) -> Result<Option<i64>, ApiError> {
+    check_new_password(password)?;
+    let hash = auth::hash_password(password.to_string()).await?;
+    let mut tx = db.begin().await?;
+    let Some(email) = sqlx::query_scalar!("update users set password_hash = $2 where id = $1 returning email", id, hash)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let ended = sqlx::query!(
+        "delete from tokens where user_id = $1 and kind = 'session' and id is distinct from $2",
+        id,
+        keep,
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query!("delete from login_failures where email = $1", email).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Some(ended as i64))
 }
 
 /// The user with this email and password, if they match.
@@ -123,6 +160,26 @@ pub async fn me(me: CurrentUser) -> Json<User> {
     Json(me.user)
 }
 
+/// Change your own password. Needs the current one (and counts against the
+/// limit on wrong passwords). Your other password sign-ins end; this one and
+/// your devices stay.
+#[oasgen(operation_id = "change_password", tags("auth"))]
+pub async fn change_password(
+    State(state): State<AppState>,
+    me: CurrentUser,
+    Json(req): Json<ChangePasswordRequest>,
+) -> Result<Json<PasswordChanged>, ApiError> {
+    check_new_password(&req.new_password)?;
+    match sign_in(&state.db, &me.user.email, &req.current_password).await {
+        Ok(_) => {}
+        // A wrong current password is a bad request, not a lost sign-in.
+        Err(ApiError::Unauthorized) => return Err(ApiError::BadRequest("the current password is wrong".into())),
+        Err(e) => return Err(e),
+    }
+    let ended = update_password(&state.db, me.user.id, &req.new_password, Some(me.token_id)).await?;
+    Ok(Json(PasswordChanged { sessions_ended: ended.unwrap_or(0) }))
+}
+
 /// Every user, oldest first. Admins only.
 #[oasgen(operation_id = "list_users", tags("users"))]
 pub async fn list_users(State(state): State<AppState>, _admin: Admin) -> Result<Json<ListUsersResponse>, ApiError> {
@@ -161,5 +218,20 @@ pub async fn delete_user(
     match done.rows_affected() {
         0 => Err(ApiError::NotFound(format!("user {id} not found"))),
         _ => Ok(Json(Revoked { revoked: true })),
+    }
+}
+
+/// Set a user's password (they forgot it). Admins only; their password
+/// sign-ins end, their devices stay.
+#[oasgen(operation_id = "set_password", tags("users"))]
+pub async fn set_password(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Path(id): Path<Uuid>,
+    Json(req): Json<SetPasswordRequest>,
+) -> Result<Json<PasswordChanged>, ApiError> {
+    match update_password(&state.db, id, &req.new_password, None).await? {
+        Some(ended) => Ok(Json(PasswordChanged { sessions_ended: ended })),
+        None => Err(ApiError::NotFound(format!("user {id} not found"))),
     }
 }

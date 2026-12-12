@@ -215,3 +215,49 @@ async fn web_sessions_use_an_httponly_cookie(db: PgPool) {
     let me = http.get(format!("{url}/me")).header("cookie", &cookie).send().await.unwrap();
     assert_eq!(me.status(), 401);
 }
+
+#[sqlx::test(migrator = "nib_server::MIGRATOR")]
+async fn passwords_can_be_changed_and_reset(db: PgPool) {
+    use nib_client::types::{ChangePasswordRequest, SetPasswordRequest};
+    users::create(&db, "admin@example.com", "Admin", "admin password", ServerRole::Admin).await.unwrap();
+    let ada = users::create(&db, "ada@example.com", "Ada", "correct horse", ServerRole::User).await.unwrap();
+    let url = serve(db).await;
+    let anon = Client::new(&url).unwrap();
+
+    // Ada is signed in twice (laptop, phone) and has a tablet.
+    let laptop = signed_in(&url, &login(&anon, "ada@example.com", "correct horse").await);
+    let phone = signed_in(&url, &login(&anon, "ada@example.com", "correct horse").await);
+    let code = anon.create_device_code().body(CreateDeviceCodeRequest { label: "Paper Pro".into() }).send().await.unwrap();
+    laptop.approve_device().body(ApproveDeviceRequest { user_code: code.user_code.clone() }).send().await.unwrap();
+    let token = anon.device_token().body(DeviceTokenRequest { device_code: code.device_code.clone() }).send().await.unwrap();
+    let tablet = signed_in(&url, &token.into_inner().token.unwrap());
+
+    let change = |current: &str, new: &str| {
+        laptop
+            .change_password()
+            .body(ChangePasswordRequest { current_password: current.into(), new_password: new.into() })
+            .send()
+    };
+    assert_eq!(status(change("wrong", "battery staple").await), 400, "needs the current password");
+    assert_eq!(status(change("correct horse", "short").await), 400, "and a long enough new one");
+    assert_eq!(change("correct horse", "battery staple").await.unwrap().sessions_ended, 1, "the phone");
+
+    // The laptop and tablet stay; the phone is out; only the new password works.
+    assert!(laptop.me().send().await.is_ok());
+    assert!(tablet.me().send().await.is_ok());
+    assert_eq!(status(phone.me().send().await), 401);
+    let try_login = |p: &str| anon.login().body(LoginRequest { email: "ada@example.com".into(), password: p.into(), label: None }).send();
+    assert_eq!(status(try_login("correct horse").await), 401);
+    assert!(try_login("battery staple").await.is_ok());
+
+    // An admin resets it: every password sign-in ends, the tablet stays.
+    let admin = signed_in(&url, &login(&anon, "admin@example.com", "admin password").await);
+    let set = |id, p: &str| admin.set_password().id(id).body(SetPasswordRequest { new_password: p.into() }).send();
+    assert_eq!(set(ada.id, "reset by admin").await.unwrap().sessions_ended, 2);
+    assert_eq!(status(laptop.me().send().await), 401);
+    assert!(tablet.me().send().await.is_ok());
+    assert!(try_login("reset by admin").await.is_ok());
+    assert_eq!(status(set(uuid::Uuid::new_v4(), "reset by admin").await), 404);
+    // Not for users.
+    assert_eq!(status(tablet.set_password().id(ada.id).body(SetPasswordRequest { new_password: "whatever123".into() }).send().await), 403);
+}

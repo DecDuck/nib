@@ -1,11 +1,6 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
 
 use sqlx::PgPool;
-use uuid::Uuid;
-
-use crate::models::Notebook;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -18,7 +13,6 @@ pub struct AppState {
     /// nib-tablet, libquill.so and run-nib.sh): `NIB_TABLET_BUNDLE`. Without
     /// one, install links only sign an installed nib in.
     pub tablet_bundle: Option<PathBuf>,
-    pub notebooks: Arc<RwLock<HashMap<Uuid, Notebook>>>,
 }
 
 impl AppState {
@@ -27,7 +21,6 @@ impl AppState {
             db,
             public_url: public_url.into().trim_end_matches('/').to_string(),
             tablet_bundle: None,
-            notebooks: Arc::default(),
         }
     }
 }

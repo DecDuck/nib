@@ -32,19 +32,17 @@ fn build() -> (OpenAPI, Router<AppState>) {
         .post("/auth/login", users::login)
         .post("/auth/logout", users::logout)
         .get("/me", users::me)
+        .post("/me/password", users::change_password)
         .get("/users", users::list_users)
         .post("/users", users::create_user)
         .delete("/users/{id}", users::delete_user)
+        .put("/users/{id}/password", users::set_password)
         .post("/devices/codes", devices::create_device_code)
         .post("/devices/approve", devices::approve_device)
         .post("/devices/token", devices::device_token)
         .get("/devices", devices::list_devices)
         .delete("/devices/{id}", devices::revoke_device)
         .post("/devices/install", install::create_install_link)
-        .get("/notebooks", routes::list_notebooks)
-        .post("/notebooks", routes::create_notebook)
-        .get("/notebooks/{id}", routes::get_notebook)
-        .delete("/notebooks/{id}", routes::delete_notebook)
         .route_json_spec("/openapi.json");
 
     server.openapi.info.title = "Nib API".to_string();
