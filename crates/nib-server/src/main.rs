@@ -1,7 +1,8 @@
 //! `nib-server`: serve the API (the default), or `nib-server add-user`.
 //!
 //! Configuration is from the environment (or a `.env` file in the working
-//! directory): `DATABASE_URL`, `BIND_ADDR`, `PUBLIC_URL`.
+//! directory): `DATABASE_URL`, `BIND_ADDR`, `PUBLIC_URL`, `NIB_TABLET_BUNDLE`,
+//! `NIB_MDNS`.
 
 use std::io::BufRead;
 use std::net::SocketAddr;
@@ -48,6 +49,15 @@ async fn serve() -> Result<(), String> {
         .parse()
         .map_err(|e| format!("invalid BIND_ADDR: {e}"))?;
     let public_url = std::env::var("PUBLIC_URL").unwrap_or_else(|_| format!("http://{addr}"));
+    // Kept until the server stops.
+    let _mdns = match std::env::var("NIB_MDNS").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false")) {
+        true => {
+            let daemon = nib_server::discovery::advertise(public_url.trim_end_matches('/'), addr.port())?;
+            eprintln!("nib-server: telling tablets on this network about {public_url} (mDNS)");
+            Some(daemon)
+        }
+        false => None,
+    };
     let mut state = AppState::new(connect().await?, public_url);
     state.tablet_bundle = std::env::var_os("NIB_TABLET_BUNDLE").map(Into::into);
     let app = router(state);

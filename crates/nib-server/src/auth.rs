@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::error::ApiError;
 use crate::models::{Role, User};
+use crate::session;
 use crate::state::AppState;
 
 /// How long a password sign-in lasts. Devices don't expire.
@@ -84,8 +85,10 @@ pub fn session_expiry() -> DateTime<Utc> {
     Utc::now() + Duration::days(SESSION_DAYS)
 }
 
-/// The signed-in caller, from `Authorization: Bearer <token>`. Rejects with
-/// 401 when the token is missing, unknown or expired.
+/// The signed-in caller, from `Authorization: Bearer <token>` or the web
+/// UI's session cookie (`session.rs`). Rejects with 401 when the token is
+/// missing, unknown or expired, and with 403 a changing request signed in by
+/// the cookie without the CSRF header.
 pub struct CurrentUser {
     pub user: User,
     /// The token this request came with (signing out revokes it).
@@ -96,12 +99,17 @@ impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let token = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or(ApiError::Unauthorized)?;
+        let bearer = parts.headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+        let token = match bearer {
+            Some(t) => t,
+            None => {
+                let t = session::from_cookie(&parts.headers).ok_or(ApiError::Unauthorized)?;
+                if !parts.method.is_safe() && !parts.headers.contains_key(session::CSRF_HEADER) {
+                    return Err(ApiError::Forbidden);
+                }
+                t
+            }
+        };
         let row = sqlx::query!(
             r#"update tokens t set last_used_at = now()
                from users u

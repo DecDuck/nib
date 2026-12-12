@@ -154,3 +154,64 @@ async fn install_link_signs_a_tablet_in_once(db: PgPool) {
     assert!(again.text().await.unwrap().contains("exit 1"));
     assert_eq!(status(anon.create_install_link().body(InstallRequest { label: None }).send().await), 401);
 }
+
+#[sqlx::test(migrator = "nib_server::MIGRATOR")]
+async fn wrong_passwords_are_limited_per_email(db: PgPool) {
+    users::create(&db, "ada@example.com", "Ada", "correct horse", ServerRole::User).await.unwrap();
+    let url = serve(db).await;
+    let anon = Client::new(&url).unwrap();
+    let try_login = |password: &str| {
+        let req = LoginRequest { email: "ada@example.com".into(), password: password.into(), label: None };
+        anon.login().body(req).send()
+    };
+    for _ in 0..users::MAX_FAILURES {
+        assert_eq!(status(try_login("battery staple").await), 401);
+    }
+    // Now even the right password waits.
+    assert_eq!(status(try_login("correct horse").await), 429);
+    // Other people are not held up.
+    assert_eq!(status(anon.login().body(LoginRequest { email: "bob@example.com".into(), password: "x".into(), label: None }).send().await), 401);
+}
+
+#[sqlx::test(migrator = "nib_server::MIGRATOR")]
+async fn web_sessions_use_an_httponly_cookie(db: PgPool) {
+    users::create(&db, "ada@example.com", "Ada", "correct horse", ServerRole::User).await.unwrap();
+    let url = serve(db).await;
+    let http = reqwest::Client::new();
+
+    let res = http
+        .post(format!("{url}/session"))
+        .json(&serde_json::json!({ "email": "ada@example.com", "password": "correct horse" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let set = res.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(set.starts_with("nib_session=nib_") && set.contains("HttpOnly") && set.contains("SameSite=Lax"), "{set}");
+    assert!(set.contains("Secure"), "PUBLIC_URL is https");
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(body["email"], "ada@example.com");
+    assert!(body.get("token").is_none(), "the token stays out of page scripts' reach");
+    let cookie = set.split(';').next().unwrap().to_string();
+
+    // Reading needs only the cookie.
+    let me = http.get(format!("{url}/me")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(me.status(), 200);
+    // Changing something needs the CSRF header too.
+    let approve = |csrf: bool| {
+        let mut r = http.post(format!("{url}/devices/approve")).header("cookie", &cookie).json(&serde_json::json!({ "user_code": "BCDF-GHJK" }));
+        if csrf {
+            r = r.header("x-nib-csrf", "1");
+        }
+        r.send()
+    };
+    assert_eq!(approve(false).await.unwrap().status(), 403);
+    assert_eq!(approve(true).await.unwrap().status(), 404, "signed in; no such code");
+
+    // Signing out revokes it and clears the cookie.
+    let out = http.delete(format!("{url}/session")).header("cookie", &cookie).header("x-nib-csrf", "1").send().await.unwrap();
+    assert_eq!(out.status(), 200);
+    assert!(out.headers()["set-cookie"].to_str().unwrap().contains("Max-Age=0"));
+    let me = http.get(format!("{url}/me")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(me.status(), 401);
+}

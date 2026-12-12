@@ -1,9 +1,11 @@
 pub mod auth;
 pub mod devices;
+pub mod discovery;
 pub mod error;
 pub mod install;
 pub mod models;
 pub mod routes;
+pub mod session;
 pub mod state;
 pub mod users;
 
@@ -50,9 +52,11 @@ fn build() -> (OpenAPI, Router<AppState>) {
     server.openapi.info.version = env!("CARGO_PKG_VERSION").to_string();
     finish_spec(&mut server.openapi);
     let spec = server.openapi.clone();
-    // Shell, not JSON: not in the spec.
-    let script = Router::new().route("/install/{secret}", axum::routing::get(install::install_script));
-    (spec, server.freeze().into_router().merge(script))
+    // Not in the spec: shell, and the web UI's cookie sessions.
+    let plain = Router::new()
+        .route("/install/{secret}", axum::routing::get(install::install_script))
+        .route("/session", axum::routing::post(session::create_session).delete(session::delete_session));
+    (spec, server.freeze().into_router().merge(plain))
 }
 
 /// What oasgen leaves out of the spec.

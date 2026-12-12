@@ -12,6 +12,8 @@ pub enum ApiError {
     Forbidden,
     NotFound(String),
     Conflict(String),
+    /// Too many tries (password sign-ins): wait, then try again.
+    TooManyRequests(String),
     /// Logged, never shown: the client gets a plain message.
     Internal(String),
 }
@@ -29,6 +31,7 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden => (StatusCode::FORBIDDEN, "not allowed".to_string()),
             ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             ApiError::Conflict(msg) => (StatusCode::CONFLICT, msg),
+            ApiError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg),
             ApiError::Internal(msg) => {
                 eprintln!("nib-server: {msg}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())

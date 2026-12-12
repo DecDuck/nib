@@ -53,17 +53,58 @@ pub async fn check_password(db: &PgPool, email: &str, password: &str) -> Result<
     )
     .fetch_optional(db)
     .await?;
-    let Some(row) = row else { return Ok(None) };
+    let Some(row) = row else {
+        // As slow as a wrong password, so timing doesn't tell who has an account.
+        let _ = auth::hash_password(password.to_string()).await;
+        return Ok(None);
+    };
     if !auth::verify_password(password.to_string(), row.password_hash).await {
         return Ok(None);
     }
     Ok(Some(User { id: row.id, email: row.email, name: row.name, role: row.role, created_at: row.created_at }))
 }
 
+/// Failed password sign-ins allowed per email in [`FAILURE_WINDOW`].
+pub const MAX_FAILURES: i64 = 5;
+/// As SQL, for the queries below.
+pub const FAILURE_WINDOW: &str = "15 minutes";
+
+/// Sign in with a password, at most [`MAX_FAILURES`] wrong ones per email in
+/// 15 minutes: after that, 429 until the oldest is out of the window, even
+/// with the right password. Per email, not per address: behind a proxy every
+/// request can come from one. (So someone can keep a user out by guessing;
+/// they can't guess their way in.)
+pub async fn sign_in(db: &PgPool, email: &str, password: &str) -> Result<User, ApiError> {
+    let email = email.trim().to_lowercase();
+    let failures = sqlx::query_scalar!(
+        "select count(*) from login_failures where email = $1 and at > now() - interval '15 minutes'",
+        email,
+    )
+    .fetch_one(db)
+    .await?
+    .unwrap_or(0);
+    if failures >= MAX_FAILURES {
+        return Err(ApiError::TooManyRequests(format!(
+            "too many wrong passwords for {email}: try again in {FAILURE_WINDOW}"
+        )));
+    }
+    match check_password(db, &email, password).await? {
+        Some(user) => {
+            sqlx::query!("delete from login_failures where email = $1", email).execute(db).await?;
+            Ok(user)
+        }
+        None => {
+            sqlx::query!("insert into login_failures (email) values ($1)", email).execute(db).await?;
+            sqlx::query!("delete from login_failures where at < now() - interval '1 day'").execute(db).await?;
+            Err(ApiError::Unauthorized)
+        }
+    }
+}
+
 /// Sign in with an email and password. The token lasts 30 days.
 #[oasgen(operation_id = "login", tags("auth"))]
 pub async fn login(State(state): State<AppState>, Json(req): Json<LoginRequest>) -> Result<Json<LoginResponse>, ApiError> {
-    let user = check_password(&state.db, &req.email, &req.password).await?.ok_or(ApiError::Unauthorized)?;
+    let user = sign_in(&state.db, &req.email, &req.password).await?;
     let label = req.label.as_deref().map(str::trim).filter(|l| !l.is_empty()).unwrap_or("password sign-in");
     let token = auth::issue_token(&state.db, user.id, "session", label, Some(auth::session_expiry())).await?;
     Ok(Json(LoginResponse { token, user }))

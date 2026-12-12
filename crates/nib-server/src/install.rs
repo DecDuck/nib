@@ -127,7 +127,7 @@ pub fn script(server: &str, token: &str, email: &str, label: &str, bundle: Optio
          token={token}\n\
          NIB_ACCOUNT\n\
          echo {done}\n\
-         if pgrep nib-tablet >/dev/null; then echo 'nib: open Settings > Sync & account on the tablet (or restart nib) to use it'; fi\n",
+         if command -v pgrep >/dev/null && pgrep nib-tablet >/dev/null; then echo 'nib: open Settings > Sync & account on the tablet (or restart nib) to use it'; fi\n",
         server = one_line(server),
         token = one_line(token),
         done = sh_quote(&format!("nib: signed in to {} as {}", one_line(server), one_line(email))),

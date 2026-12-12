@@ -31,6 +31,7 @@ debug = false
 argon2 = "0.6"
 axum = { version = "0.8", features = ["json"] }
 base64 = "0.23"
+mdns-sd = { version = "0.22", default-features = false }
 bytemuck = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
