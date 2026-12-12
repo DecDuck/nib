@@ -42,6 +42,8 @@ Apps (the notebook, and any new one) are modules: `src/apps/<id>/` and `ui/apps/
    - **Do** mark a choice that isn't visible anywhere else, e.g. the notebook's eraser and move cells
      are inverted while they are on, picked files get a ticked box, and the sort menu ticks the current order.
 3. **No animations.** No `animate`, no transitions, no kinetic flourishes. Content jumps to its new state.
+   The one exception is content: the Ask brush's reply is written stroke by stroke, like handwriting, with the
+   fast waveform, and dries with one quality refresh (`apps/notebook/ask.rs`).
 4. **Monochrome chrome.** UI is black on white with greys only for secondary text and hairlines.
    Colour is for content (ink, the brand mark), never for chrome state.
 5. **Hard edges over soft ones.** Floating panels get a 2 px ink outline and a solid offset shadow

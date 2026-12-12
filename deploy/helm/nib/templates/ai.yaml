@@ -1,0 +1,28 @@
+{{- /* The Ask brush's language models (server.ai): the configuration, and the API keys. */}}
+{{- $ai := .Values.server.ai -}}
+{{- if $ai.config }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nib.fullname" . }}-ai
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+data:
+  ai.json: {{ $ai.config | toJson | quote }}
+{{- end }}
+{{- if and $ai.apiKeys (not $ai.existingSecret) }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "nib.fullname" . }}-ai-keys
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+type: Opaque
+data:
+  {{- range $name, $key := $ai.apiKeys }}
+  {{ $name }}: {{ $key | toString | b64enc | quote }}
+  {{- end }}
+{{- end }}

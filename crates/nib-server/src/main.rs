@@ -1,7 +1,8 @@
 //! `nib-server`: serve the API (the default), or `nib-server add-user`.
 //!
 //! Configuration is from the environment (or a `.env` file in the working
-//! directory): `DATABASE_URL`, `BIND_ADDR`, `PUBLIC_URL`, `NIB_TABLET_BUNDLE`.
+//! directory): `DATABASE_URL`, `BIND_ADDR`, `PUBLIC_URL`, `NIB_TABLET_BUNDLE`,
+//! `NIB_AI_CONFIG` (the language models, see `ai.rs`).
 
 use std::io::BufRead;
 use std::net::SocketAddr;
@@ -53,6 +54,13 @@ async fn serve() -> Result<(), String> {
     let public_url = std::env::var("PUBLIC_URL").unwrap_or_else(|_| format!("http://{addr}"));
     let mut state = AppState::new(connect().await?, public_url);
     state.tablet_bundle = std::env::var_os("NIB_TABLET_BUNDLE").map(Into::into);
+    state.ai = std::sync::Arc::new(nib_server::ai::Ai::from_env()?);
+    let models = state.ai.list();
+    if models.is_empty() {
+        eprintln!("nib-server: no AI models set up (NIB_AI_CONFIG): the Ask brush can't answer");
+    } else {
+        eprintln!("nib-server: AI models: {}", models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "));
+    }
     let app = router(state);
     let listener = TcpListener::bind(addr).await.map_err(|e| format!("binding {addr}: {e}"))?;
     eprintln!("nib-server listening on http://{addr}{} (spec at {}/openapi.json)", nib_server::BASE, nib_server::BASE);

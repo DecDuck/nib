@@ -1,6 +1,9 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use sqlx::PgPool;
+
+use crate::ai::Ai;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -13,6 +16,8 @@ pub struct AppState {
     /// nib-tablet, libquill.so and run-nib.sh): `NIB_TABLET_BUNDLE`. Without
     /// one, install links only sign an installed nib in.
     pub tablet_bundle: Option<PathBuf>,
+    /// The language models the notebook's Ask brush can use (`NIB_AI_CONFIG`).
+    pub ai: Arc<Ai>,
 }
 
 impl AppState {
@@ -21,6 +26,7 @@ impl AppState {
             db,
             public_url: public_url.into().trim_end_matches('/').to_string(),
             tablet_bundle: None,
+            ai: Arc::new(Ai::default()),
         }
     }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FormError, FormSubmitEvent, TableColumn } from '@nuxt/ui'
-import type { Device, ListDevicesResponse, PasswordChanged } from '~/composables/api'
+import type { AiModels, Device, ListDevicesResponse, PasswordChanged } from '~/composables/api'
 
 useHead({ title: 'Overview' })
 
@@ -52,6 +52,30 @@ async function changePassword(event: FormSubmitEvent<typeof pw>) {
       : errorMessage(err)
   } finally {
     pwSaving.value = false
+  }
+}
+
+// The model the notebook's Ask brush writes to. '' is the server's default.
+const { data: models } = await useAsyncData('ai-models', () => api<AiModels>('/ai/models'))
+const modelItems = computed(() => {
+  const all = models.value?.models ?? []
+  const fallback = all.find(m => m.id === models.value?.default)
+  return [
+    { label: fallback ? `Default (${fallback.label})` : 'Default', value: '' },
+    ...all.map(m => ({ label: m.label, value: m.id }))
+  ]
+})
+const model = computed({
+  get: () => models.value?.selected ?? '',
+  set: (value: string) => pickModel(value)
+})
+
+async function pickModel(value: string) {
+  try {
+    models.value = await api<AiModels>('/me/model', { method: 'PUT', body: { model: value || null } })
+    toast.add({ title: 'Ask model saved', icon: 'i-lucide-check' })
+  } catch (err) {
+    toast.add({ title: errorMessage(err), color: 'error', icon: 'i-lucide-circle-alert' })
   }
 }
 
@@ -172,6 +196,25 @@ async function revoke() {
               />
             </div>
           </UForm>
+        </UPageCard>
+
+        <UPageCard
+          title="Ask"
+          description="Write a question with the notebook's Ask brush and a language model writes the reply on the page. Pick which model answers you."
+          variant="subtle"
+        >
+          <USelect
+            v-if="models?.models.length"
+            v-model="model"
+            :items="modelItems"
+            class="w-full max-w-sm"
+          />
+          <p
+            v-else
+            class="text-sm text-muted"
+          >
+            This server has no models set up. An admin adds them in the server's AI configuration (NIB_AI_CONFIG).
+          </p>
         </UPageCard>
 
         <UPageCard

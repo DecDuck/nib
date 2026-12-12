@@ -1,3 +1,5 @@
+pub mod ai;
+pub mod ask;
 pub mod auth;
 pub mod devices;
 pub mod error;
@@ -43,15 +45,21 @@ fn build() -> (OpenAPI, Router<AppState>) {
         .get("/devices", devices::list_devices)
         .delete("/devices/{id}", devices::revoke_device)
         .post("/devices/install", install::create_install_link)
+        .get("/ai/models", ask::ai_models)
+        .put("/me/model", ask::set_model)
         .route_json_spec("/openapi.json");
 
     server.openapi.info.title = "Nib API".to_string();
     server.openapi.info.version = env!("CARGO_PKG_VERSION").to_string();
     finish_spec(&mut server.openapi);
     let spec = server.openapi.clone();
-    // Not in the spec: shell, and the web UI's cookie sessions.
+    // Not in the spec: shell, the web UI's cookie sessions, and a stream.
     let plain = Router::new()
         .route("/install/{secret}", axum::routing::get(install::install_script))
+        .route(
+            "/ask",
+            axum::routing::post(ask::ask).layer(axum::extract::DefaultBodyLimit::max(ask::MAX_IMAGE + (64 << 10))),
+        )
         .route("/session", axum::routing::post(session::create_session).delete(session::delete_session));
     (spec, server.freeze().into_router().merge(plain))
 }

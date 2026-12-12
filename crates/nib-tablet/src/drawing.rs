@@ -65,7 +65,7 @@ pub struct Brush {
 }
 
 /// Same order as `Tools.brushes` in ui/apps/notebook/notebook.slint.
-pub const BRUSHES: [Brush; 6] = [
+pub const BRUSHES: [Brush; 7] = [
     // Ballpoint: pressure-sensitive.
     Brush { min_radius: 1.5, max_radius: 4.5, nib: None, highlight: false },
     // Fineliner: constant width.
@@ -78,6 +78,9 @@ pub const BRUSHES: [Brush; 6] = [
     Brush { min_radius: 1.0, max_radius: 7.0, nib: Some(-std::f32::consts::FRAC_PI_4), highlight: false },
     // Highlighter: broad, constant, translucent (a line of text tall).
     Brush { min_radius: 11.0, max_radius: 11.0, nib: None, highlight: true },
+    // Ask: a ballpoint whose writing is a question for a language model
+    // (apps/notebook/ask.rs).
+    Brush { min_radius: 1.6, max_radius: 4.0, nib: None, highlight: false },
 ];
 
 /// What the select tool picks up.
@@ -325,6 +328,48 @@ impl Drawing {
         self.changed = true;
         self.layers_changed = true;
         self.repaint(area, panel, stride, out);
+    }
+
+    /// Where ink may go, in panel pixels.
+    pub fn canvas(&self) -> DirtyRect {
+        self.canvas
+    }
+
+    /// The panel position of page point (0, 0), the page's `origin` there
+    /// when unscrolled: page coordinates are [`Self::export`]'s.
+    pub fn page_offset(&self, origin: (f32, f32)) -> (f32, f32) {
+        (origin.0 - self.scroll.0, origin.1 - self.scroll.1)
+    }
+
+    /// The pen is down (drawing, erasing, selecting).
+    pub fn pen_busy(&self) -> bool {
+        self.tool.is_some()
+    }
+
+    /// Whether the current layer has no ink.
+    pub fn current_layer_empty(&self) -> bool {
+        self.ink.layer_is_empty(self.ink.current_layer())
+    }
+
+    /// The panel area of the newest stroke (the one just written).
+    pub fn last_stroke_area(&self) -> Option<DirtyRect> {
+        self.ink.last_area()
+    }
+
+    /// Write a whole stroke in page coordinates (see [`Self::page_offset`])
+    /// on the current layer, as the pen would: wet and fast now, dried with
+    /// the rest of the ink once nothing has been written for [`DRY_DELAY`].
+    /// For the Ask brush's reply; never while the pen is down.
+    pub fn write_stroke(&mut self, pts: &[Pt], color: Bgrx, origin: (f32, f32), now: Instant, panel: &mut [Bgrx], stride: usize, out: &mut Vec<Update>) {
+        if self.tool.is_some() || pts.is_empty() {
+            return;
+        }
+        let (dx, dy) = self.page_offset(origin);
+        let pts = pts.iter().map(|p| Pt { x: p.x + dx, y: p.y + dy, r: p.r }).collect();
+        let area = self.ink.push_stroke(pts, color);
+        self.changed = true;
+        self.dry_at = Some(now + DRY_DELAY);
+        self.wet(area, panel, stride, out);
     }
 
     /// A finger here drags the page rather than the UI.

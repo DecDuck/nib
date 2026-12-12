@@ -2,6 +2,8 @@
 {{- $pg := include "nib.postgres" . -}}
 {{- $pgTls := and .Values.postgres.enabled .Values.postgres.tls.enabled -}}
 {{- $bundle := .Values.server.tabletBundle.image -}}
+{{- $ai := .Values.server.ai -}}
+{{- $aiKeys := $ai.existingSecret | default (and $ai.apiKeys (printf "%s-ai-keys" (include "nib.fullname" .))) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,6 +23,7 @@ spec:
       annotations:
         # Restart when the database settings change.
         checksum/database: {{ list .Values.server.database .Values.postgres | toJson | sha256sum }}
+        checksum/ai: {{ $ai | toJson | sha256sum }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -84,9 +87,18 @@ spec:
             - name: NIB_TABLET_BUNDLE
               value: /var/lib/nib/nib-tablet-bundle.tar.gz
             {{- end }}
+            {{- if $ai.config }}
+            - name: NIB_AI_CONFIG
+              value: /etc/nib/ai/ai.json
+            {{- end }}
             {{- with .Values.server.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- if $aiKeys }}
+          envFrom:
+            - secretRef:
+                name: {{ $aiKeys }}
+          {{- end }}
           ports:
             - name: http
               containerPort: 3000
@@ -99,7 +111,7 @@ spec:
               path: /api/health
               port: http
             periodSeconds: 20
-          {{- if or $pgTls $bundle.repository }}
+          {{- if or $pgTls $bundle.repository $ai.config }}
           volumeMounts:
             {{- if $pgTls }}
             - name: postgres-ca
@@ -111,10 +123,15 @@ spec:
               mountPath: /var/lib/nib
               readOnly: true
             {{- end }}
+            {{- if $ai.config }}
+            - name: ai
+              mountPath: /etc/nib/ai
+              readOnly: true
+            {{- end }}
           {{- end }}
           resources:
             {{- toYaml .Values.server.resources | nindent 12 }}
-      {{- if or $pgTls $bundle.repository }}
+      {{- if or $pgTls $bundle.repository $ai.config }}
       volumes:
         {{- if $pgTls }}
         - name: postgres-ca
@@ -128,6 +145,11 @@ spec:
         - name: bundle
           emptyDir:
             sizeLimit: 100Mi
+        {{- end }}
+        {{- if $ai.config }}
+        - name: ai
+          configMap:
+            name: {{ include "nib.fullname" . }}-ai
         {{- end }}
       {{- end }}
       {{- with .Values.server.nodeSelector }}

@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use slint::{Global as _, Model as _};
 
+use super::ask::{ASK_BRUSH, Ask, Context, new_thread};
+use super::file::Thread;
 use super::reader::Reader;
 use super::{NOTEBOOK_EXT, Notebook, ReaderOp, Requests, Template, is_document};
 use crate::app::{AppWindow, LayerRow, NotebookUi, Palette};
@@ -24,7 +26,7 @@ const SIZE_LIMITS: (i32, i32) = (5, 5000);
 
 /// What the notebook page has open.
 enum Open {
-    Notebook { path: String, template: Template },
+    Notebook { path: String, template: Template, thread: Thread },
     /// A document (PDF, EPUB) in reader mode.
     Document(Box<Reader>),
 }
@@ -32,6 +34,7 @@ enum Open {
 pub struct NotebookApp {
     open: Option<Open>,
     requests: Rc<RefCell<Requests>>,
+    ask: Ask,
 }
 
 /// Brush, size, colour, eraser and select tool as chosen in the tools.
@@ -46,6 +49,12 @@ pub fn tip(window: &AppWindow) -> Tip {
         (true, true) => Some(SelectMode::Area),
     };
     Tip { color: ink_color(window), brush, size, eraser, select }
+}
+
+/// The Ask brush is the pen's tool (not the eraser or select tool).
+fn asking(window: &AppWindow) -> bool {
+    let ui = NotebookUi::get(window);
+    ui.get_brush_index() as usize == ASK_BRUSH && !ui.get_eraser() && !ui.get_select_tool()
 }
 
 /// The selected colour, which new strokes dry to.
@@ -91,7 +100,7 @@ fn title(path: &str) -> &str {
 
 impl NotebookApp {
     pub(super) fn new(requests: Rc<RefCell<Requests>>) -> Self {
-        NotebookApp { open: None, requests }
+        NotebookApp { open: None, requests, ask: Ask::default() }
     }
 
     fn open_path(&self) -> Option<&str> {
@@ -115,7 +124,7 @@ impl NotebookApp {
         cx.ink.load(&nb.strokes, &nb.layers, nb.current_layer, cx.host.canvas_origin(), page_height);
         ui.set_template(nb.template.as_str().into());
         ui.set_scroll(0.0);
-        self.open = Some(Open::Notebook { path, template: nb.template });
+        self.open = Some(Open::Notebook { path, template: nb.template, thread: nb.thread });
     }
 
     /// Open a document in reader mode, at the page its notes remember.
@@ -177,6 +186,36 @@ impl NotebookApp {
     }
 }
 
+impl NotebookApp {
+    /// The Ask brush's turn: send a question whose pause is over (giving the
+    /// file a thread id if it has none), and write what has come back.
+    fn ask_turn(&mut self, cx: &mut AppCx) {
+        let now = Instant::now();
+        if self.ask.due(now, cx.ink.pen_busy()) {
+            let page = match &mut self.open {
+                Some(Open::Notebook { path, template, thread }) => {
+                    if *thread == [0; 16] {
+                        *thread = new_thread();
+                    }
+                    Some((*thread, title(path).to_string(), None, *template == Template::Ruled))
+                }
+                Some(Open::Document(r)) => {
+                    if r.notes.thread == [0; 16] {
+                        r.notes.thread = new_thread();
+                        r.dirty = true;
+                    }
+                    Some((r.notes.thread, title(&r.path).to_string(), Some(r.page()), false))
+                }
+                None => None,
+            };
+            if let Some((thread, document, page, ruled)) = page {
+                self.ask.send(cx, Context { thread, document: &document, page, ruled });
+            }
+        }
+        self.ask.tick(cx, now);
+    }
+}
+
 impl App for NotebookApp {
     /// Swap in another notebook's ink and page style, or a document. A
     /// launcher entry ("Quick sheet") is a notebook of that name in the
@@ -193,6 +232,7 @@ impl App for NotebookApp {
             return;
         }
         self.save(cx, true);
+        self.ask.reset(cx);
         if is_document(&path) { self.open_document(cx, path) } else { self.open_notebook(cx, path) }
     }
 
@@ -202,6 +242,9 @@ impl App for NotebookApp {
     fn frame(&mut self, cx: &mut AppCx) {
         let requests = std::mem::take(&mut *self.requests.borrow_mut());
         let (select, pen) = (tip(cx.ui()).select, !reading(&NotebookUi::get(cx.ui())));
+        if !requests.layers.is_empty() {
+            self.ask.layers_changed();
+        }
         for op in requests.layers {
             cx.ink.layer_op(op, cx.panel, cx.stride, cx.updates);
         }
@@ -213,6 +256,7 @@ impl App for NotebookApp {
         if let Some(Open::Document(r)) = &mut self.open {
             r.poll();
         }
+        self.ask_turn(cx);
         if cx.ink.take_layers_changed() {
             let (layers, current) = cx.ink.layers();
             show_layers(&NotebookUi::get(&cx.host.ui), layers, current);
@@ -226,10 +270,10 @@ impl App for NotebookApp {
         let origin = cx.host.canvas_origin();
         let lib = cx.host.library.library();
         match &mut self.open {
-            Some(Open::Notebook { path, template }) if cx.ink.take_unsaved(force) => {
+            Some(Open::Notebook { path, template, thread }) if cx.ink.take_unsaved(force) => {
                 let strokes = cx.ink.export(origin);
                 let (layers, current) = cx.ink.layers();
-                let nb = Notebook { template: *template, strokes, layers: layers.to_vec(), current_layer: current };
+                let nb = Notebook { template: *template, strokes, layers: layers.to_vec(), current_layer: current, thread: *thread };
                 if let Err(e) = lib.save_notebook(path, &nb) {
                     eprintln!("nib-tablet: could not save {path}: {e}");
                 }
@@ -268,10 +312,21 @@ impl App for NotebookApp {
         let tip = tip(cx.ui());
         match event {
             InputEvent::PenDown { x, y, pressure, eraser } => {
-                cx.ink.pen_down((x, y, pressure), tip, eraser, cx.panel, cx.stride, cx.updates)
+                let ask = asking(cx.ui()) && !eraser;
+                if ask {
+                    self.ask.before_stroke(cx);
+                }
+                cx.ink.pen_down((x, y, pressure), tip, eraser, cx.panel, cx.stride, cx.updates);
+                if ask {
+                    self.ask.started(cx);
+                }
             }
             InputEvent::PenMove { x, y, pressure } => cx.ink.pen_move((x, y, pressure), cx.panel, cx.stride, cx.updates),
-            InputEvent::PenUp => cx.ink.pen_up(Instant::now(), cx.panel, cx.stride, cx.updates),
+            InputEvent::PenUp => {
+                let now = Instant::now();
+                cx.ink.pen_up(now, cx.panel, cx.stride, cx.updates);
+                self.ask.after_stroke(cx, tip.color, now);
+            }
             _ => {}
         }
     }

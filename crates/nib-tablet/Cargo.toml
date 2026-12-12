@@ -38,6 +38,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1"
 # The QR code shown with a sign-in code.
 qrcode = { version = "0.14", default-features = false }
+# The Ask brush (apps/notebook/ask.rs): the page as a PNG, and the server's
+# streamed reply (JSON lines).
+png = "0.18"
+serde_json = { workspace = true }
 
 [build-dependencies]
 slint-build = { workspace = true }

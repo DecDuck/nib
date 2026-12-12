@@ -59,6 +59,31 @@ pub struct SetPasswordRequest {
     pub new_password: String,
 }
 
+/// A language model the server is set up to ask (`NIB_AI_CONFIG`).
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct AiModel {
+    /// `<provider>/<model>`, e.g. `anthropic/claude-opus-5-5`.
+    pub id: String,
+    pub label: String,
+}
+
+/// The models the Ask brush can use, and which one you use.
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct AiModels {
+    /// Empty when the server has none set up: the Ask brush then can't answer.
+    pub models: Vec<AiModel>,
+    /// Used when you haven't picked one.
+    pub default: Option<String>,
+    /// Your pick; null = the default.
+    pub selected: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct SetModelRequest {
+    /// One of `AiModels.models`, or null for the default.
+    pub model: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
 pub struct PasswordChanged {
     /// Password sign-ins ended by the change (devices stay signed in).

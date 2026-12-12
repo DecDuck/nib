@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select question, reply, page from ask_exchanges where user_id = $1 and thread = $2 order by created_at desc limit $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "question",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ask_exchanges",
+            "name": "question"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "reply",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ask_exchanges",
+            "name": "reply"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "page",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "ask_exchanges",
+            "name": "page"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "2733bfdb639d31410d69fb6cb637c0bbc3454d798670c8eb9d06b5b2b44fb394"
+}

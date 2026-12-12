@@ -30,6 +30,33 @@ server:
       repository: ""
       tag: ""
       pullPolicy: IfNotPresent
+  # The language models the notebook's Ask brush can use: nib-server's AI
+  # configuration (NIB_AI_CONFIG, see docs/server.md), as YAML. Empty: no
+  # models, and Ask can't answer. Users pick one of them in the web UI.
+  ai:
+    config: {}
+    # config:
+    #   default: anthropic/claude-opus-5-5
+    #   providers:
+    #     - id: anthropic
+    #       kind: anthropic
+    #       api_key_env: ANTHROPIC_API_KEY
+    #       models:
+    #         - id: claude-opus-5-5
+    #           label: Claude Opus 5.5
+    #           effort: low
+    #           fallbacks: true
+    #     - id: local
+    #       kind: openai
+    #       base_url: http://ollama.ollama:11434/v1
+    #       models:
+    #         - id: qwen3-vl
+    #           label: Qwen3-VL (local)
+    # The providers' API keys, as the environment variables their api_key_env
+    # names: every key of a Secret of yours ...
+    existingSecret: ""
+    # ... or kept in a Secret by the chart, e.g. { ANTHROPIC_API_KEY: sk-ant-... }.
+    apiKeys: {}
   # Extra environment variables, e.g. [{ name: RUST_LOG, value: debug }].
   env: []
   resources:

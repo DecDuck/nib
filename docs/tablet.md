@@ -257,7 +257,7 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   are already smooth (sub-pixel jitter), so positions are not filtered: that would only add lag.
 - Strokes live in an ink layer composited over Slint's own buffer (`drawing.rs`), so UI repaints
   and the eraser never lose or corrupt ink.
-- Default colour is black. Brushes: ballpoint, fineliner, marker, pencil, calligraphy and highlighter. Calligraphy is a
+- Default colour is black. Brushes: ballpoint, fineliner, marker, pencil, calligraphy, highlighter and Ask (below). Calligraphy is a
   chisel nib at 45°: its width follows the direction of travel (smoothed), not pressure.
 - The highlighter is a translucent tint, not ink: each stroke is rasterised as one coverage mask and multiplies
   what is under it by its colour lightened to 50 % (`HIGHLIGHT_ALPHA` in `ink.rs`), so text under it stays black and
@@ -277,6 +277,16 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   with a flashing refresh of the dragged area on pen-up (fast frames of moving ink ghost badly).
   Pen down outside the frame drops the selection and starts a new lasso. Scrolling, a layer change and
   leaving the tool also drop it (`select.rs`, `drawing.rs`).
+- Ask (the last brush; `apps/notebook/ask.rs`, `script.rs`): write a question by hand, and 2 s after the last
+  stroke a picture of the page (document page and ink, the question boxed in red) goes to the nib server, which asks a
+  language model (`docs/server.md`, Ask). The reply streams back and is written under the question in a single-stroke
+  script (Hershey Script Simplex), about 40 strokes a second, wet and fast, and dries with one quality refresh like
+  pen ink; on a Ruled page it sits on the lines. It is ordinary ink: saved, erasable, selectable. The first Ask
+  stroke moves to a new layer (unless the current one is empty), and asking stays on it until a layer is picked
+  or changed. Writing pauses while the pen is down, and a new question waits for the reply. Problems (not signed
+  in, no model set up) are written the same way, in grey. Each notebook or document is one conversation: its thread
+  id is kept in the file (`.ink` version 4, notes version 2) and given out the first time something is asked.
+  The reply being written is nib's one animation: it is content.
 - Layers: up to 8 per notebook, bottom first. New ink, the eraser and select work on the current layer only,
   and hidden layers aren't drawn. The layer flyout lists them top first: the eye shows or hides a layer, and
   tapping the row picks it and closes the flyout. It opens from the collapsed strip too, which stays collapsed. The footer adds a layer (above the current one), moves the current one up or down,

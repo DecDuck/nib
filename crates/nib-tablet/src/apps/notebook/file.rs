@@ -1,8 +1,10 @@
 //! The notebook file (`*.ink`): little-endian binary,
-//! `b"NIB\x03"`, `[u8 template, u8 layer count, u8 current layer, 0]`, one
-//! flags byte per layer (bit 0 = visible), `u32` stroke count, then per
+//! `b"NIB\x04"`, `[u8 template, u8 layer count, u8 current layer, 0]`, one
+//! flags byte per layer (bit 0 = visible), the 16-byte thread id (the Ask
+//! brush's conversation; zero = none yet), `u32` stroke count, then per
 //! stroke `[r, g, b, layer]` (bit 7 of `layer`: a highlighter stroke), `u32`
-//! point count and that many `(f32 x, f32 y, f32 radius)`. Version 2 files
+//! point count and that many `(f32 x, f32 y, f32 radius)`. Version 3 files
+//! (`b"NIB\x03"`) have no thread id. Version 2 files
 //! (`b"NIB\x02"`, `[template, 0, 0, 0]`, no layer table, the fourth colour
 //! byte 0) are read as one layer; version 1 (`b"NIB\x01"`, no template word)
 //! as blank pages. Points are panel pixels relative to the top-left of the
@@ -17,7 +19,8 @@ use crate::store::Library;
 
 const MAGIC_V1: &[u8; 4] = b"NIB\x01";
 const MAGIC_V2: &[u8; 4] = b"NIB\x02";
-const MAGIC: &[u8; 4] = b"NIB\x03";
+const MAGIC_V3: &[u8; 4] = b"NIB\x03";
+const MAGIC: &[u8; 4] = b"NIB\x04";
 pub const NOTEBOOK_EXT: &str = "ink";
 
 /// A notebook's page style.
@@ -79,11 +82,23 @@ pub struct Notebook {
     /// Bottom first; never empty.
     pub layers: Vec<Layer>,
     pub current_layer: usize,
+    /// The Ask brush's conversation about this notebook (see `ask.rs`).
+    pub thread: Thread,
 }
+
+/// The id of the Ask brush's conversation about a notebook or document, kept
+/// in its file so it survives renames; all zero until something is asked.
+pub type Thread = [u8; 16];
 
 impl Default for Notebook {
     fn default() -> Self {
-        Notebook { template: Template::default(), strokes: Vec::new(), layers: vec![Layer::default()], current_layer: 0 }
+        Notebook {
+            template: Template::default(),
+            strokes: Vec::new(),
+            layers: vec![Layer::default()],
+            current_layer: 0,
+            thread: [0; 16],
+        }
     }
 }
 
@@ -136,6 +151,7 @@ pub fn encode(notebook: &Notebook) -> Vec<u8> {
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&[notebook.template.to_byte(), layers.len() as u8, current, 0]);
     out.extend(layers.iter().map(|l| u8::from(l.visible)));
+    out.extend_from_slice(&notebook.thread);
     out.extend_from_slice(&(strokes.len() as u32).to_le_bytes());
     for s in strokes {
         out.extend_from_slice(&[s.color.r, s.color.g, s.color.b, s.layer_byte()]);
@@ -160,7 +176,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<Notebook> {
     let mut nb = Notebook::default();
     let version: [u8; 4] = take(4)?.try_into().unwrap();
     match &version {
-        m if m == MAGIC => {
+        m if m == MAGIC || m == MAGIC_V3 => {
             let head = take(4)?.to_vec();
             nb.template = Template::from_byte(head[0]);
             let flags = take(head[1] as usize)?;
@@ -169,12 +185,15 @@ pub fn decode(bytes: &[u8]) -> io::Result<Notebook> {
                 nb.layers.push(Layer::default());
             }
             nb.current_layer = (head[2] as usize).min(nb.layers.len() - 1);
+            if m == MAGIC {
+                nb.thread = take(16)?.try_into().unwrap();
+            }
         }
         m if m == MAGIC_V2 => nb.template = Template::from_byte(take(4)?[0]),
         m if m == MAGIC_V1 => {}
         _ => return Err(io::Error::new(ErrorKind::InvalidData, "not a nib notebook")),
     }
-    let layered = &version == MAGIC;
+    let layered = &version == MAGIC || &version == MAGIC_V3;
     let top = nb.layers.len() as u8 - 1;
     let u32_at = |s: &[u8]| u32::from_le_bytes(s.try_into().unwrap());
     let f32_at = |s: &[u8]| f32::from_le_bytes(s.try_into().unwrap());
@@ -226,14 +245,34 @@ pub mod tests {
         assert_eq!(nb.visible_strokes().len(), 2);
     }
 
+    /// A version 3 file: no thread id.
+    fn v3_bytes(nb: &Notebook) -> Vec<u8> {
+        let v4 = encode(nb);
+        let n = nb.layers.len();
+        let mut v3 = MAGIC_V3.to_vec();
+        v3.extend_from_slice(&v4[4..8 + n]);
+        v3.extend_from_slice(&v4[8 + n + 16..]);
+        v3
+    }
+
     /// A version 2 file: no layer table, the fourth colour byte 0.
     fn v2_bytes(nb: &Notebook) -> Vec<u8> {
-        let v3 = encode(nb);
+        let v4 = encode(nb);
         let n = nb.layers.len();
         let mut v2 = MAGIC_V2.to_vec();
-        v2.extend_from_slice(&[v3[4], 0, 0, 0]);
-        v2.extend_from_slice(&v3[8 + n..]);
+        v2.extend_from_slice(&[v4[4], 0, 0, 0]);
+        v2.extend_from_slice(&v4[8 + n + 16..]);
         v2
+    }
+
+    #[test]
+    fn threads_round_trip_and_version_3_files_have_none() {
+        let mut nb = notebook(vec![stroke(Bgrx::new(1, 2, 3), 2)]);
+        nb.layers = vec![Layer { visible: true }, Layer { visible: false }];
+        nb.thread = [7; 16];
+        assert_eq!(decode(&encode(&nb)).unwrap(), nb);
+        let old = decode(&v3_bytes(&nb)).unwrap();
+        assert_eq!(old, Notebook { thread: [0; 16], ..nb });
     }
 
     #[test]
@@ -259,7 +298,7 @@ pub mod tests {
         assert!(decode(b"PNG\x01\0\0\0\0").is_err());
         // A huge declared point count must not allocate or panic.
         let mut huge = encode(&notebook(vec![stroke(Bgrx::WHITE, 0)]));
-        huge[17..21].copy_from_slice(&u32::MAX.to_le_bytes());
+        huge[33..37].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode(&huge).is_err());
     }
 

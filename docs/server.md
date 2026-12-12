@@ -105,6 +105,41 @@ account opens while it is signed out. `/api/install/{secret}` is
 plain axum (`install.rs`), not in the spec: it serves shell, and a used or expired link gets a 404 whose body is
 `exit 1`.
 
+## Ask: language models
+
+The notebook's Ask brush (see `docs/tablet.md`) asks a language model through nib-server, which keeps the
+conversations: `ai.rs` (models and providers), `ask.rs` (the endpoints), table `ask_exchanges`.
+
+- **Models** are set up by the admin in a JSON file named by `NIB_AI_CONFIG` (in the chart: `server.ai.config`):
+  providers, each with its models, and the `default`. Two kinds of provider: `anthropic` (the Messages API) and
+  `openai`, any server with OpenAI's chat completions API (OpenAI, OpenRouter, Ollama, vLLM, LM Studio, Gemini's
+  compatible endpoint, ...); `base_url` points at it. A provider's `api_key_env` names the environment variable with
+  its key, so the file holds no secrets. Per model: `label`, `max_tokens` (default 4096) and, for Anthropic,
+  `effort` and `fallbacks` (if the model declines, the API answers with another; only for models that support it).
+  The model must read images. With no file, there are no models and Ask answers that it can't.
+
+  ```json
+  {
+    "default": "anthropic/claude-opus-5-5",
+    "providers": [
+      { "id": "anthropic", "kind": "anthropic", "api_key_env": "ANTHROPIC_API_KEY",
+        "models": [{ "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "effort": "low", "fallbacks": true }] },
+      { "id": "local", "kind": "openai", "base_url": "http://localhost:11434/v1",
+        "models": [{ "id": "qwen3-vl", "label": "Qwen3-VL (local)" }] }
+    ]
+  }
+  ```
+- **Each user picks** one in the web UI (Overview > Ask): `GET /api/ai/models`, `PUT /api/me/model` (`users.ai_model`,
+  null = the default). A pick that is no longer set up falls back to the default.
+- **`POST /api/ask`** (plain axum, not in the spec: a stream) takes `{thread, document, page, image}`: the file's
+  thread id, its name, the page (documents) and a PNG of the page with the question boxed in red, base64 (up to
+  12 MiB). It answers `application/x-ndjson`: `{"text": ...}` lines as the reply comes, then `{"done": true}` or
+  `{"error": ...}`. A refusal before streaming is the usual JSON error (409 when no model is set up).
+- **Threads**: one per notebook or document (the id is kept in the file). The model is shown the thread's last 20
+  exchanges as text, then the new page. It reads the handwritten question itself and writes its reading first,
+  between `<question>` tags; the server keeps that as the exchange's question and sends on only the reply. An
+  exchange is kept once its reply is complete, and not if the tablet stopped listening.
+
 ## Changing the API or the schema
 
 - **Migrations**: add `crates/nib-server/migrations/NNNN_name.sql`; never edit one that has been applied anywhere.
@@ -172,6 +207,10 @@ helm install nib deploy/helm/nib \
   it into an image and name it in `server.tabletBundle.image`; an init container copies it where nib-server reads it:
   `scripts/tablet/build.sh`, then `docker build -f deploy/tablet-bundle/Dockerfile -t <registry>/nib-tablet-bundle:<tag>
   target`.
+- **Ask** (optional): `server.ai.config` is the AI configuration above, as YAML; the chart mounts it as JSON and sets
+  `NIB_AI_CONFIG`. The API keys go in `server.ai.apiKeys` (a Secret the chart keeps, e.g. `ANTHROPIC_API_KEY`) or a
+  Secret of yours, `server.ai.existingSecret`; either way each key becomes an environment variable for
+  `api_key_env` to name.
 - **PUBLIC_URL** comes from `publicUrl`, or `https://<ingress.host>` (`http://` with `ingress.tls.enabled: false`).
 - **First admin**: `kubectl exec -i deploy/<release>-nib-server -- nib-server add-user you@example.com "Your Name"
   --admin`, with the password on stdin; `nib-server set-password <email>` the same way for a forgotten one. The

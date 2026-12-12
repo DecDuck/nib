@@ -6,11 +6,14 @@
 //! - `run.rs`: the running app (open, save, pen, reader requests).
 //! - `reader.rs`, `book.rs`, `epub.rs`: documents (MuPDF), and `notes.rs`,
 //!   the notes kept on a document in its sidecar (`<file>.nib`).
+//! - `ask.rs`, `script.rs`: the Ask brush, which writes a question to a
+//!   language model (through the nib server) and writes its reply back.
 //!
 //! Ink itself (strokes, tools, layers, the selection) is the shell's ink
 //! layer (`drawing.rs`, `ink.rs`): this app loads it, saves it and hands it
 //! the pen.
 
+mod ask;
 mod book;
 #[cfg(feature = "reader")]
 mod epub;
@@ -18,6 +21,7 @@ mod file;
 mod notes;
 mod reader;
 mod run;
+mod script;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -27,6 +31,8 @@ use slint::{ComponentHandle as _, Global as _};
 pub use file::{NOTEBOOK_EXT, Notebook, Template};
 #[cfg(test)]
 pub(crate) use file::decode;
+#[cfg(test)]
+pub(crate) use ask::{ASK_BRUSH, PAUSE as ASK_PAUSE};
 #[cfg(test)]
 pub(crate) use run::ink_color;
 

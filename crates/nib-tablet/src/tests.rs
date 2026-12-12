@@ -17,6 +17,9 @@ use crate::{app, event_loop, platform};
 const PANEL: (u32, u32) = (1620, 2160);
 
 /// In-memory panel that records presents and scripts input per loop turn.
+/// `MemDisplay::wait` really waits (timers, the Ask brush's pace).
+static REAL_TIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct MemDisplay {
     pixels: Vec<Bgrx>,
     presents: Vec<(DirtyRect, Refresh)>,
@@ -55,7 +58,11 @@ impl Display for MemDisplay {
             false => out.extend(self.script.remove(0)),
         }
     }
-    fn wait(&mut self, _: Duration) {}
+    fn wait(&mut self, d: Duration) {
+        if REAL_TIME.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(d.min(Duration::from_millis(50)));
+        }
+    }
 }
 
 #[test]
@@ -445,6 +452,21 @@ fn screenshots() {
     assert!(host.canvas().is_empty(), "no ink while the size dialog is open");
     shot("17c-size-dialog-closed", tap(100.0, 2100.0));
     assert!(!host.canvas().is_empty());
+
+    // Ask: a question, and after the pause the reply is written under it.
+    // Not signed in, the reply says so, in grey, as handwriting.
+    nb.set_brush_index(crate::apps::notebook::ASK_BRUSH as i32);
+    // From the top layer, which has ink: asking gets a layer of its own.
+    nb.invoke_layer_op("pick".into(), 2);
+    let layers = nb.get_layers().row_count();
+    let question: Vec<(f32, f32)> = (0..=40).map(|i| (160.0 + i as f32 * 12.0, 1500.0 + 30.0 * (i as f32 / 2.0).sin())).collect();
+    shot("18-ask-question", pen(&question, true));
+    assert_eq!(nb.get_layers().row_count(), layers + 1, "asking moved to a new layer");
+    std::thread::sleep(crate::apps::notebook::ASK_PAUSE);
+    REAL_TIME.store(true, std::sync::atomic::Ordering::Relaxed);
+    shot("18b-ask-reply", vec![vec![]; 120]);
+    REAL_TIME.store(false, std::sync::atomic::Ordering::Relaxed);
+    nb.set_brush_index(0);
 
     // Documents open in the notebook's reader mode.
     #[cfg(feature = "reader")]

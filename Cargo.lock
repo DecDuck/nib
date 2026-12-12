@@ -3217,14 +3217,18 @@ dependencies = [
  "axum 0.8.9",
  "base64 0.23.1",
  "chrono",
+ "futures",
  "getrandom 0.4.4",
  "oasgen",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
  "sqlx",
  "tokio",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3252,6 +3256,7 @@ dependencies = [
  "quill",
  "reqwest",
  "rustls",
+ "serde_json",
  "slint",
  "slint-build",
  "tokio",

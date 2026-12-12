@@ -130,6 +130,26 @@ impl Ink {
         bbox
     }
 
+    /// A whole stroke at once on the current layer, wet (drawn by the app,
+    /// not the pen: the Ask brush's reply). Returns its area.
+    pub fn push_stroke(&mut self, pts: Vec<Pt>, color: Bgrx) -> DirtyRect {
+        let bbox = bbox_of(&pts);
+        if !pts.is_empty() {
+            self.strokes.push(Stroke { pts, color, wet: true, bbox, layer: self.current as u8, highlight: false });
+        }
+        bbox
+    }
+
+    /// The area of the newest stroke.
+    pub fn last_area(&self) -> Option<DirtyRect> {
+        self.strokes.last().map(|s| s.bbox)
+    }
+
+    /// Whether layer `i` has no strokes.
+    pub fn layer_is_empty(&self, i: usize) -> bool {
+        !self.strokes.iter().any(|s| s.layer as usize == i)
+    }
+
     /// Add a point to the current stroke. Returns the new segment's area.
     pub fn extend(&mut self, p: Pt) -> DirtyRect {
         let Some(s) = self.strokes.last_mut() else { return DirtyRect::default() };

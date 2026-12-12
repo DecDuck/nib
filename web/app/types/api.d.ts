@@ -253,10 +253,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ai/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The models the Ask brush can use, and yours. */
+        get: operations["ai_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Pick the model your questions go to (null: the server's default). */
+        put: operations["set_model"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description A language model the server is set up to ask (`NIB_AI_CONFIG`). */
+        AiModel: {
+            id: string;
+            label: string;
+        };
+        /** @description The models the Ask brush can use, and which one you use. */
+        AiModels: {
+            models: components["schemas"]["AiModel"][];
+            default?: string | null;
+            selected?: string | null;
+        };
         ApproveDeviceRequest: {
             user_code: string;
         };
@@ -347,6 +392,9 @@ export interface components {
         };
         /** @enum {string} */
         Role: "admin" | "user";
+        SetModelRequest: {
+            model?: string | null;
+        };
         /** @description Set another user's password. Admins only. */
         SetPasswordRequest: {
             new_password: string;
@@ -703,6 +751,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstallLink"];
+                };
+            };
+        };
+    };
+    ai_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiModels"];
+                };
+            };
+        };
+    };
+    set_model: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetModelRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiModels"];
                 };
             };
         };

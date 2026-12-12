@@ -10,8 +10,14 @@ argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
+futures.workspace = true
 getrandom.workspace = true
 oasgen.workspace = true
+# Calls to language model APIs (ai.rs), over rustls with ring and the Mozilla
+# roots, as sqlx's TLS already is.
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
