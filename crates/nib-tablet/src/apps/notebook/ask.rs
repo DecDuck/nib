@@ -8,8 +8,9 @@
 //!   ink and all) goes to the nib server as a picture, the question boxed in
 //!   red (`POST /ask`, see nib-server's `ask.rs`), with the file's thread id:
 //!   the server keeps the conversation, one per notebook or document.
-//! - The reply streams back and is written in Hershey script (`script.rs`)
-//!   from just under the question, at a writing pace, wet and fast; it dries
+//! - The reply streams back and is written in handwriting (EMS Pepita,
+//!   `script.rs`) from just under the question, at a writing pace, wet and
+//!   fast, each stroke fading in through a few dithered stages; it dries
 //!   with one quality refresh once done, like the pen's ink. It is ink like
 //!   any other: saved with the page, erasable, selectable.
 //! - Something wrong (not signed in, no model set up) is written the same
@@ -41,7 +42,7 @@ const STROKES_PER_SECOND: f32 = 40.0;
 /// After waiting this long for text, writing restarts at its pace rather
 /// than catching up in a burst.
 const CATCH_UP: Duration = Duration::from_millis(150);
-/// Page pixels per Hershey unit: 64 px lines, or the ruled page's 72.
+/// Page pixels per script unit (`script.rs`): 64 px lines, or the ruled page's 72.
 const SCALE: f32 = 2.0;
 const RULE: f32 = 72.0;
 const RULE_TOP: f32 = 180.0;

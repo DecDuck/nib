@@ -280,7 +280,9 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
 - Ask (the last brush; `apps/notebook/ask.rs`, `script.rs`): write a question by hand, and 2 s after the last
   stroke a picture of the page (document page and ink, the question boxed in red) goes to the nib server, which asks a
   language model (`docs/server.md`, Ask). The reply streams back and is written under the question in a single-stroke
-  script (Hershey Script Simplex), about 40 strokes a second, wet and fast, and dries with one quality refresh like
+  handwriting font (EMS Pepita, SIL Open Font License, `script-LICENSE.txt`), about 40 strokes a second, wet and
+  fast. Each stroke fades in: it appears as a sparse 1-bit dither that fills in over three 70 ms steps (all fast
+  refreshes, `ink::FADE_LEVELS`, `drawing::FADE_STEP`), and the reply dries with one quality refresh like
   pen ink; on a Ruled page it sits on the lines. It is ordinary ink: saved, erasable, selectable. Asking happens
   on the Ask layer, a layer kind of its own (one per notebook, layer flag bit 1): an Ask stroke picks it, and the
   first adds it on top (with all 8 layers used and none of them the Ask layer, asking stays on the current one). Writing pauses while the pen is down, and a new question waits for the reply. Problems (not signed

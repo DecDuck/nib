@@ -39,7 +39,15 @@ struct Stroke {
     bbox: DirtyRect,
     layer: u8,
     highlight: bool,
+    /// Fading in (written by the app): the dither stage, 1 to
+    /// [`FADE_STAGES`]; 0 = shown whole.
+    fade: u8,
 }
+
+/// Stages a stroke fades in through, as a share of its pixels (of 16, on an
+/// ordered 4x4 dither): it stays 1-bit, so the fast waveform can show it.
+const FADE_LEVELS: [u8; 3] = [3, 7, 11];
+pub const FADE_STAGES: u8 = FADE_LEVELS.len() as u8;
 
 /// A stroke as stored on disk, in canvas-relative coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,18 +148,32 @@ impl Ink {
     /// [`begin`](Self::begin), for a highlighter stroke if `highlight`.
     pub fn begin_stroke(&mut self, p: Pt, color: Bgrx, highlight: bool) -> DirtyRect {
         let bbox = bounds(p);
-        self.strokes.push(Stroke { pts: vec![p], color, wet: true, bbox, layer: self.current as u8, highlight });
+        self.strokes.push(Stroke { pts: vec![p], color, wet: true, bbox, layer: self.current as u8, highlight, fade: 0 });
         bbox
     }
 
     /// A whole stroke at once on the current layer, wet (drawn by the app,
     /// not the pen: the Ask brush's reply). Returns its area.
-    pub fn push_stroke(&mut self, pts: Vec<Pt>, color: Bgrx) -> DirtyRect {
+    pub fn push_stroke(&mut self, pts: Vec<Pt>, color: Bgrx, fade: bool) -> DirtyRect {
         let bbox = bbox_of(&pts);
         if !pts.is_empty() {
-            self.strokes.push(Stroke { pts, color, wet: true, bbox, layer: self.current as u8, highlight: false });
+            let fade = u8::from(fade);
+            self.strokes.push(Stroke { pts, color, wet: true, bbox, layer: self.current as u8, highlight: false, fade });
         }
         bbox
+    }
+
+    /// Move every fading stroke on a stage. Returns the area to repaint and
+    /// whether any is still fading.
+    pub fn advance_fade(&mut self) -> (DirtyRect, bool) {
+        let mut area = DirtyRect::default();
+        let mut more = false;
+        for s in self.strokes.iter_mut().filter(|s| s.fade > 0) {
+            s.fade = if s.fade >= FADE_STAGES { 0 } else { s.fade + 1 };
+            more |= s.fade > 0;
+            area = area.union(s.bbox);
+        }
+        (area, more)
     }
 
     /// The area of the newest stroke.
@@ -174,6 +196,7 @@ impl Ink {
         let mut area = DirtyRect::default();
         for s in self.strokes.iter_mut().filter(|s| s.wet) {
             s.wet = false;
+            s.fade = 0;
             area = area.union(s.bbox);
         }
         area
@@ -463,7 +486,7 @@ impl Ink {
         for s in strokes.iter().filter(|s| !s.pts.is_empty()) {
             let pts: Vec<Pt> = s.pts.iter().map(place).collect();
             let layer = s.layer.min(MAX_LAYERS as u8 - 1);
-            self.strokes.push(Stroke { bbox: bbox_of(&pts), pts, color: s.color, wet: false, layer, highlight: s.highlight });
+            self.strokes.push(Stroke { bbox: bbox_of(&pts), pts, color: s.color, wet: false, layer, highlight: s.highlight, fade: 0 });
         }
         let current = self.current;
         let layers = self.layers.clone();
@@ -494,6 +517,9 @@ impl Ink {
             let area = clip.intersect(s.bbox);
             if s.highlight {
                 highlight(px, stride, area, &s.pts, s.color, s.wet);
+            } else if s.wet && s.fade > 0 {
+                let level = FADE_LEVELS[s.fade as usize - 1];
+                trace(&s.pts, clip, |p| dither(px, stride, clip, p, self.wet_color(s), level));
             } else if s.wet {
                 polyline(px, stride, clip, &s.pts, self.wet_color(s));
             } else {
@@ -697,6 +723,22 @@ pub fn stamp(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt, color: Bgrx
     });
 }
 
+/// A disc with `level` of every 16 pixels set to `color`, on a fixed 4x4
+/// ordered dither, so overlapping discs don't darken it: a stroke fading in.
+fn dither(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt, color: Bgrx, level: u8) {
+    const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    disc_rows(clip, p, |y, x0, x1| {
+        let row = y as usize * stride;
+        for x in x0..x1 {
+            if BAYER[y as usize & 3][x as usize & 3] < level
+                && let Some(c) = px.get_mut(row + x as usize)
+            {
+                *c = color;
+            }
+        }
+    });
+}
+
 /// A "soft" disc: one pixel in four set to `color`, on a fixed grid so
 /// overlapping discs don't thicken it. Stays readable as a light grey in a
 /// 1-bit fast refresh (the eraser's trail).
@@ -861,6 +903,31 @@ mod tests {
         let saved = ink.export((0.0, 0.0));
         assert_eq!(saved.len(), 2, "split into two strokes");
         assert!(saved.iter().all(|s| s.pts.iter().all(|p| (p.x - 32.0).abs() >= 8.0)));
+    }
+
+    #[test]
+    fn written_strokes_fade_in_through_dithered_stages() {
+        let mut ink = Ink::new(WetStyle::Black);
+        let pts: Vec<Pt> = (0..40).map(|i| Pt { x: 10.0 + i as f32, y: 30.0, r: 4.0 }).collect();
+        ink.push_stroke(pts, BLACK, true);
+        let inked = |ink: &Ink| {
+            let mut px = vec![Bgrx::WHITE; W * W];
+            ink.paint(&mut px, W, ALL);
+            assert!(px.iter().all(|&p| p == BLACK || p == Bgrx::WHITE), "1-bit while fading");
+            px.iter().filter(|&&p| p == BLACK).count()
+        };
+        let mut counts = vec![inked(&ink)];
+        loop {
+            let (area, more) = ink.advance_fade();
+            assert!(!area.is_empty());
+            counts.push(inked(&ink));
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(counts.len(), FADE_STAGES as usize + 1);
+        assert!(counts.windows(2).all(|w| w[0] < w[1]), "darker each stage: {counts:?}");
+        assert_eq!(ink.advance_fade(), (DirtyRect::default(), false), "done");
     }
 
     #[test]

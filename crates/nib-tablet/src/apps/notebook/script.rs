@@ -1,50 +1,39 @@
 //! Handwriting for the Ask brush's replies: text laid out in lines and drawn
 //! as pen strokes, so a reply is written on the page like the question was.
 //!
-//! The letters are Hershey's Script Simplex, a single-stroke cursive
-//! (`script.jhf`: ASCII 32-126, one glyph per line, numbered by character).
-//! Each glyph line is the number, the point count, then pairs of characters
-//! whose code minus `'R'` is a coordinate: first the glyph's left and right
-//! edge, then points, with `" R"` lifting the pen. The baseline is y = 9.
-//!
-//! The Hershey Fonts were originally created by Dr. A. V. Hershey while
-//! working at the U. S. National Bureau of Standards. The format of the Font
-//! data in this distribution was originally created by James Hurt, Cognition,
-//! Inc., 900 Technology Park Drive, Billerica, MA 01821.
+//! The letters are EMS Pepita, a single-line handwriting font (SIL Open Font
+//! License: `script-LICENSE.txt`), converted to `script.txt`: ASCII 32-126,
+//! one glyph per line, `<code> <advance>` then its strokes separated by `;`,
+//! each `x,y` points. Units: capitals are 21 high, y down from the baseline,
+//! x from where the glyph starts.
 
 use std::sync::OnceLock;
 
 use crate::ink::Pt;
 
-const DATA: &str = include_str!("script.jhf");
-const BASELINE: f32 = 9.0;
-/// Hershey units from a line's baseline to the next.
+const DATA: &str = include_str!("script.txt");
+/// Units from a line's baseline to the next.
 const LINE: f32 = 32.0;
 
 struct Glyph {
-    left: f32,
-    right: f32,
+    advance: f32,
     strokes: Vec<Vec<(f32, f32)>>,
 }
 
 fn glyphs() -> &'static [Glyph] {
     static GLYPHS: OnceLock<Vec<Glyph>> = OnceLock::new();
-    GLYPHS.get_or_init(|| DATA.lines().filter(|l| l.len() >= 10).map(parse).collect())
+    GLYPHS.get_or_init(|| DATA.lines().filter(|l| !l.is_empty()).map(parse).collect())
 }
 
 fn parse(line: &str) -> Glyph {
-    let v = |c: u8| c as f32 - b'R' as f32;
-    let b = &line.as_bytes()[8..];
-    let mut strokes = vec![Vec::new()];
-    for pair in b[2..].chunks_exact(2) {
-        if pair == b" R" {
-            strokes.push(Vec::new());
-        } else {
-            strokes.last_mut().unwrap().push((v(pair[0]), v(pair[1])));
-        }
-    }
-    strokes.retain(|s| !s.is_empty());
-    Glyph { left: v(b[0]), right: v(b[1]), strokes }
+    let mut parts = line.splitn(3, ' ');
+    let (_code, advance, body) = (parts.next(), parts.next().unwrap_or("0"), parts.next().unwrap_or(""));
+    let point = |p: &str| {
+        let (x, y) = p.split_once(',').unwrap_or(("0", "0"));
+        (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0))
+    };
+    let strokes = body.split(';').filter(|s| !s.is_empty()).map(|s| s.split(' ').map(point).collect()).collect();
+    Glyph { advance: advance.parse().unwrap_or(0.0), strokes }
 }
 
 /// The glyph for `c`: typographic punctuation is written plainly, anything
@@ -68,7 +57,7 @@ pub struct Pen {
     pub right: f32,
     pub x: f32,
     pub baseline: f32,
-    /// Page pixels per Hershey unit.
+    /// Page pixels per script unit.
     pub scale: f32,
     /// Stroke radius.
     pub r: f32,
@@ -81,7 +70,7 @@ impl Pen {
     }
 
     fn width(&self, word: &str) -> f32 {
-        word.chars().map(|c| glyph(c).right - glyph(c).left).sum::<f32>() * self.scale
+        word.chars().map(|c| glyph(c).advance).sum::<f32>() * self.scale
     }
 
     pub fn new_line(&mut self) {
@@ -98,14 +87,14 @@ impl Pen {
         }
         for c in word.chars() {
             let g = glyph(c);
-            let w = (g.right - g.left) * self.scale;
+            let w = g.advance * self.scale;
             if self.x > self.left && self.x + w > self.right {
                 self.new_line();
             }
             for s in &g.strokes {
                 let pts = s
                     .iter()
-                    .map(|&(x, y)| Pt { x: self.x + (x - g.left) * self.scale, y: self.baseline + (y - BASELINE) * self.scale, r: self.r })
+                    .map(|&(x, y)| Pt { x: self.x + x * self.scale, y: self.baseline + y * self.scale, r: self.r })
                     .collect();
                 out.push(pts);
             }
@@ -197,7 +186,8 @@ mod tests {
     fn every_printable_character_has_a_glyph() {
         assert_eq!(glyphs().len(), 95);
         assert!(glyph('a').strokes.len() == 1 && !glyph('a').strokes[0].is_empty());
-        assert!(glyph(' ').strokes.is_empty() && glyph(' ').right > glyph(' ').left);
+        assert!(glyph(' ').strokes.is_empty() && glyph(' ').advance > 0.0);
+        assert!(!glyph('"').strokes.is_empty() && !glyph('<').strokes.is_empty(), "added to the font");
         assert!(std::ptr::eq(glyph('\u{2019}'), glyph('\'')));
         assert!(std::ptr::eq(glyph('\u{1f600}'), glyph('?')));
     }
@@ -209,7 +199,7 @@ mod tests {
         p.word("an", &mut out);
         let ys = out.iter().flatten().map(|p| p.y);
         let bottom = ys.fold(f32::MIN, f32::max);
-        assert!((bottom - 200.0).abs() < 0.01, "x-height letters end on the baseline: {bottom}");
+        assert!((bottom - 200.0).abs() < 2.0, "x-height letters end on the baseline: {bottom}");
         assert!(p.x > 100.0);
     }
 

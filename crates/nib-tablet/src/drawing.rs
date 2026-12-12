@@ -33,6 +33,9 @@ use crate::select::{Grab, Selection, Transform};
 
 /// Pause after pen-up before drying, so gaps between words don't flash.
 pub const DRY_DELAY: Duration = Duration::from_millis(750);
+/// Between the stages a written stroke fades in through (`ink::FADE_STAGES`
+/// of them, then whole): all fast, well within [`DRY_DELAY`].
+pub const FADE_STEP: Duration = Duration::from_millis(70);
 /// Used when the digitiser reports no pressure.
 const DEFAULT_PRESSURE: f32 = 0.3;
 /// Eraser disc radius at 100 % size (scaled by the size setting, within
@@ -200,6 +203,8 @@ pub struct Drawing {
     /// When the last drag frame went out.
     drag_shown: Option<Instant>,
     dry_at: Option<Instant>,
+    /// When fading strokes next move on a stage ([`Self::write_stroke`]).
+    fade_at: Option<Instant>,
     /// Ink changed since the last [`Self::take_unsaved`].
     changed: bool,
     /// Layers changed (count, order, visibility, current) since the last
@@ -242,6 +247,7 @@ impl Drawing {
             pending: DirtyRect::default(),
             drag_shown: None,
             dry_at: None,
+            fade_at: None,
             changed: false,
             layers_changed: false,
             stale: false,
@@ -371,9 +377,10 @@ impl Drawing {
         }
         let (dx, dy) = self.page_offset(origin);
         let pts = pts.iter().map(|p| Pt { x: p.x + dx, y: p.y + dy, r: p.r }).collect();
-        let area = self.ink.push_stroke(pts, color);
+        let area = self.ink.push_stroke(pts, color, true);
         self.changed = true;
         self.dry_at = Some(now + DRY_DELAY);
+        self.fade_at.get_or_insert(now + FADE_STEP);
         self.wet(area, panel, stride, out);
     }
 
@@ -695,10 +702,7 @@ impl Drawing {
     /// When [`Self::tick`] next has work to do.
     pub fn deadline(&self) -> Option<Instant> {
         let frame = self.drag_shown.filter(|_| !self.pending.is_empty()).map(|t| t + DRAG_FRAME);
-        match (self.dry_at, frame) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.dry_at, frame, self.fade_at].into_iter().flatten().min()
     }
 
     /// Once per loop turn: repaint a dragged selection (fast), and dry wet
@@ -713,8 +717,14 @@ impl Drawing {
                 out.push((pending, Refresh::Fast));
             }
         }
+        if self.fade_at.is_some_and(|t| t <= now) {
+            let (area, more) = self.ink.advance_fade();
+            self.fade_at = more.then_some(now + FADE_STEP);
+            self.wet(area, panel, stride, out);
+        }
         if self.dry_at.is_some_and(|t| t <= now) {
             self.dry_at = None;
+            self.fade_at = None;
             let area = self.ink.dry();
             self.repaint(area, panel, stride, out);
         }
