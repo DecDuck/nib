@@ -39,20 +39,30 @@ the first line of stdin. It is the only way to make the first admin; after that 
 | `DATABASE_URL` | (required) | Postgres connection string |
 | `BIND_ADDR` | `127.0.0.1:3000` | Where the server listens |
 | `PUBLIC_URL` | `http://<BIND_ADDR>` | Where people reach nib: the web UI (`http://localhost:3001` in development). The tablet shows `<PUBLIC_URL>/link` next to its code, and install links point here |
-| `NIB_TABLET_BUNDLE` | (none) | A `.tar.gz` of what `scripts/tablet/deploy.sh` copies to `/home/root/nib`. Install links install it as well as signing in |
+| `NIB_TABLET_BUNDLE` | (none) | A `.tar.gz` of what `scripts/tablet/deploy.sh` copies to `/home/root/nib` (`scripts/tablet/build.sh` makes it: `nib-tablet-bundle.tar.gz`). Install links install it as well as signing in |
+| `NIB_MDNS` | off | Set (to anything but `0` or `false`) to tell tablets on the same network where nib is: see [Finding the server](#finding-the-server) |
 
 ## Users and tokens
 
 - A user has an email (matched without case), a name, an Argon2id password hash and a role: `admin` or `user`.
   Admins list, add and remove users (`/users`); an admin can't remove themselves, so one is always left. Everyone
   else can only see themselves (`/me`) and their own devices.
-- Every authenticated request sends `Authorization: Bearer <token>`. Tokens are opaque random strings (`nib_` and 64
-  hex digits), not JWTs. The server stores only their SHA-256, so each one can be revoked and a leaked database signs
-  no one in. Two kinds:
+- Every authenticated request sends `Authorization: Bearer <token>`, or the web UI's session cookie (below). Tokens
+  are opaque random strings (`nib_` and 64 hex digits), not JWTs. The server stores only their SHA-256, so each one
+  can be revoked and a leaked database signs no one in. Two kinds:
   - **session**: from `POST /auth/login` with an email and password; lasts 30 days; `POST /auth/logout` revokes it.
+    The web UI uses `POST /session` instead, which puts the token in an httpOnly cookie (`nib_session`,
+    SameSite=Lax, Secure when `PUBLIC_URL` is https) rather than the response, so page scripts never see it;
+    `DELETE /session` signs out and clears it. A request signed in by the cookie that changes anything (not GET or
+    HEAD) must also send an `X-Nib-Csrf` header (any value), which a form on another site can't. `/session` is plain
+    axum (`session.rs`), not in the spec.
   - **device**: from the tablet sign-in below; doesn't expire; listed at `GET /devices` and revoked with
     `DELETE /devices/{id}`.
 - Removing a user removes their tokens and devices with them.
+- Wrong passwords are limited per email: after 5 in 15 minutes, signing in as that email gets 429 until the oldest
+  leaves the window, even with the right password (`users::sign_in`, the `login_failures` table). Per email, not per
+  address, because behind a proxy every request can share one; the cost is that someone guessing can keep a user out
+  for a while, never sign in as them. An unknown email takes as long to refuse as a wrong password.
 - Handlers take `CurrentUser` (any signed-in user, else 401) or `Admin` (else 403) as an argument. Operations listed
   in `PUBLIC` in `lib.rs` need no token; the spec marks every other one with the `bearer` scheme.
 
@@ -112,12 +122,15 @@ plain axum (`install.rs`), not in the spec: it serves shell, and a used or expir
 and `DATABASE_URL`: each `#[sqlx::test]` gets a fresh database with the migrations applied, starts the server on a free
 port, and drives it through `nib-client`.
 
+## Finding the server
+
+With `NIB_MDNS` set, nib-server advertises the mDNS (Bonjour) service `_nib._tcp` with `PUBLIC_URL` in a `url` TXT
+record (`discovery.rs`). A signed-out tablet looks for it for a few seconds whenever Settings > Sync & account opens,
+and lists what it finds under the server line, each with a Use button. It only works on the tablet's own network: a
+server at home or on a NAS, run directly or in Docker with host networking. Leave it off in a cluster.
+
 ## Not done yet
 
-- The tablet finds no server by itself: no mDNS. The address is typed once or comes from a setup command.
-- The web UI keeps its token in a cookie that page scripts can read (it sends it as a bearer header). Moving to an
-  httpOnly cookie set by the Nuxt server would protect it from injected scripts.
-- No limit on password attempts.
 - No way to change a password, name or role except removing and adding the user.
 - The `/notebooks` endpoints are the original in-memory placeholders: not in Postgres, and they need no sign-in.
 - Postgres over TLS: sqlx is built without TLS, which suits a database inside the cluster. A managed database that

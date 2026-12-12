@@ -10,7 +10,11 @@
 #   QUILL_SRC   quill checkout; cloned at QUILL_REV into the target dir if unset.
 #   QT_INCLUDE  aarch64 Qt6 headers, default /usr/include/aarch64-linux-gnu/qt6
 #   CARGO_TARGET_DIR  optional; keep it on a Linux filesystem under WSL.
-# Output: $DIST (default target/tablet-dist) with nib-tablet, libquill.so, run-nib.sh
+#   NIB_VENDOR  optional dir from `cargo vendor --versioned-dirs`: build from it,
+#               offline (for a WSL that can't reach crates.io; vendor on Windows).
+# Output: $DIST (default target/tablet-dist) with nib-tablet, libquill.so, run-nib.sh,
+# and the same as one bundle for nib-server's install links (NIB_TABLET_BUNDLE):
+# $CARGO_TARGET_DIR/nib-tablet-bundle.tar.gz
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -71,6 +75,10 @@ chmod +x "$WRAP"
 
 echo "==> nib-tablet (release, $TARGET)"
 cd "$ROOT"
+VENDORED=()
+if [ -n "${NIB_VENDOR:-}" ]; then
+    VENDORED=(--offline --config 'source.crates-io.replace-with="vendored"' --config "source.vendored.directory=\"$NIB_VENDOR\"")
+fi
 # MuPDF (the reader feature) is C built by mupdf-sys: cc picks the cross
 # compiler from the CC_/CXX_/AR_ target variables, MuPDF's Makefile embeds its
 # fonts with $LD, and bindgen (needs libclang-dev) parses headers for the target.
@@ -80,8 +88,11 @@ CC_aarch64_unknown_linux_gnu=$CC_LINK CXX_aarch64_unknown_linux_gnu=$CXX \
 AR_aarch64_unknown_linux_gnu=${AR_AARCH64:-aarch64-linux-gnu-ar} LD=${LD_AARCH64:-aarch64-linux-gnu-ld} \
 CFLAGS_aarch64_unknown_linux_gnu="$CPU_FLAGS" CXXFLAGS_aarch64_unknown_linux_gnu="$CPU_FLAGS" \
 BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu="--sysroot=${CROSS_SYSROOT:-/usr/aarch64-linux-gnu}" \
-    cargo build -p nib-tablet --release --no-default-features --features device,reader --target $TARGET
+    cargo build -p nib-tablet --release --no-default-features --features device,reader --target $TARGET "${VENDORED[@]}"
 
 cp "$CARGO_TARGET_DIR/$TARGET/release/nib-tablet" "$WORK/quill-build/libquill.so" "$DIST/"
 cp "$ROOT/scripts/tablet/run-nib.sh" "$DIST/"
 ls -la "$DIST"
+BUNDLE=$CARGO_TARGET_DIR/nib-tablet-bundle.tar.gz
+tar -czf "$BUNDLE" -C "$DIST" nib-tablet libquill.so run-nib.sh
+echo "==> $BUNDLE ($(du -h "$BUNDLE" | cut -f1)): NIB_TABLET_BUNDLE for nib-server"

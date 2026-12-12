@@ -49,9 +49,14 @@ Device build (Linux/WSL; see the header of each script for its env vars):
 ```sh
 RMPP_HOST=root@<tablet-ip> scripts/tablet/pull-libs.sh   # device libs -> ~/rmpp-libs (never commit)
 scripts/tablet/build.sh      # clones quill at the pinned rev, applies quill-patches/, builds libquill.so
-                             # and nib-tablet (release, Cortex-A53) into target/tablet-dist
+                             # and nib-tablet (release, Cortex-A53) into target/tablet-dist, and the same
+                             # as target/nib-tablet-bundle.tar.gz for nib-server's NIB_TABLET_BUNDLE
 RMPP_HOST=root@<tablet-ip> scripts/tablet/deploy.sh --run 30   # upload (gzip over ssh) + 30 s takeover
 ```
+
+A WSL that can't reach crates.io (some corporate networks) can build from crates vendored on Windows:
+`cargo vendor --versioned-dirs C:\some\dir` there, then `NIB_VENDOR=/mnt/c/some/dir scripts/tablet/build.sh`, which
+builds offline from it. Vendor again after `Cargo.lock` changes.
 
 `run-nib.sh` on the device stops xochitl, holds a wakelock, runs the app, and always restores xochitl.
 The log is written to `/home/root/nib/nib-tablet.log`.
@@ -307,10 +312,22 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   QR code of the address with the code in it, drawn at whole panel pixels per module. No countdown: the code just
   expires and the pane says so. The account (server, device token, name, email) is `data/.account`, `key=value` lines,
   mode 600. A setup command from the server's web UI can write it over USB, so nothing is typed on the tablet; nib
-  reads it at startup and again when the pane opens while signed out. HTTP runs on its own thread ("nib-cloud", a current-thread tokio runtime) through `nib-client`,
-  and the UI timer (500 ms) drains its outcomes, so the UI never waits on the network. TLS is rustls with the `ring`
-  provider (aws-lc-rs needs cmake and more to cross-compile) and webpki-roots, so it doesn't depend on the device's CA
-  store. A 401 signs the tablet out; an unreachable server keeps the account and says so.
+  reads it at startup and again when the pane opens while signed out. HTTP runs on its own thread ("nib-cloud", a
+  current-thread tokio runtime) through `nib-client`, and the UI timer (500 ms) drains its outcomes, so the UI never
+  waits on the network. TLS is rustls with the `ring` provider (aws-lc-rs needs cmake and more to cross-compile) and
+  webpki-roots, so it doesn't depend on the device's CA store. A 401 signs the tablet out; an unreachable server keeps
+  the account and says so. About shows the server and the email signed in to it.
+- Finding a server (`discover.rs`): while signed out, opening the pane looks for nib servers on the network for 5 s
+  (mDNS `_nib._tcp`, which nib-server advertises with `NIB_MDNS`). Each one found is a line with a Use button under
+  the server line; no "searching" state, since it would be a refresh for nothing when there is none.
+- Apps and the server (`calls.rs`): `cx.cloud()` is the server as the signed-in tablet. `call(request, done)` runs
+  `request` (an async closure given a `nib_client::Client` that sends the device token) on a network thread of its
+  own ("nib-calls"), each call a tokio task so a long one doesn't hold up the others, and runs `done` with the result
+  on the UI thread. `stream(request, part, done)` is the same for an answer in pieces: `request` hands each to
+  `Parts::send`, `part` gets them in order. Results arrive from a 50 ms timer that runs only while calls do. Not
+  signed in, `done` gets `Fail::SignedOut` (never from inside `call`); a refused token also signs the tablet out in
+  Settings. `cancel(id)` drops a call and its callbacks. For requests the generated client has no method for (a
+  streamed reply), `nib_client::ClientInfo` gives the `reqwest` client, with the token, and the base URL.
 - See `docs/system-apis.md` for the full device survey (Wi-Fi, sensors, pen battery, …).
 
 ## Open items / unverified on hardware
