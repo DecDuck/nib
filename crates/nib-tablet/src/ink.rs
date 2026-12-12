@@ -70,11 +70,25 @@ impl StrokeData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layer {
     pub visible: bool,
+    /// The Ask layer: the Ask brush's questions and the replies (one per
+    /// notebook, shown with the Ask icon instead of a number).
+    pub ask: bool,
 }
 
 impl Default for Layer {
     fn default() -> Self {
-        Layer { visible: true }
+        Layer { visible: true, ask: false }
+    }
+}
+
+impl Layer {
+    /// From a file's flags byte: bit 0 visible, bit 1 the Ask layer.
+    pub fn from_flags(flags: u8) -> Self {
+        Layer { visible: flags & 1 != 0, ask: flags & 2 != 0 }
+    }
+
+    pub fn flags(&self) -> u8 {
+        u8::from(self.visible) | u8::from(self.ask) << 1
     }
 }
 
@@ -143,11 +157,6 @@ impl Ink {
     /// The area of the newest stroke.
     pub fn last_area(&self) -> Option<DirtyRect> {
         self.strokes.last().map(|s| s.bbox)
-    }
-
-    /// Whether layer `i` has no strokes.
-    pub fn layer_is_empty(&self, i: usize) -> bool {
-        !self.strokes.iter().any(|s| s.layer as usize == i)
     }
 
     /// Add a point to the current stroke. Returns the new segment's area.
@@ -243,6 +252,26 @@ impl Ink {
             _ => return DirtyRect::default(),
         }
         self.layer_area(i)
+    }
+
+    /// Show or hide every layer. Returns the area to repaint.
+    pub fn set_all_visible(&mut self, visible: bool) -> DirtyRect {
+        (0..self.layers.len()).fold(DirtyRect::default(), |a, i| a.union(self.set_layer_visible(i, visible)))
+    }
+
+    /// Make the Ask layer current, adding it on top if there is none (and
+    /// room). Returns whether the current layer is now the Ask layer.
+    pub fn pick_ask_layer(&mut self) -> bool {
+        let at = match self.layers.iter().position(|l| l.ask) {
+            Some(at) => at,
+            None if self.layers.len() < MAX_LAYERS => {
+                self.layers.push(Layer { visible: true, ask: true });
+                self.layers.len() - 1
+            }
+            None => return false,
+        };
+        self.current = at;
+        true
     }
 
     /// A new empty layer above the current one, which becomes current.
@@ -832,6 +861,29 @@ mod tests {
         let saved = ink.export((0.0, 0.0));
         assert_eq!(saved.len(), 2, "split into two strokes");
         assert!(saved.iter().all(|s| s.pts.iter().all(|p| (p.x - 32.0).abs() >= 8.0)));
+    }
+
+    #[test]
+    fn the_ask_layer_is_added_once_on_top_and_all_layers_hide() {
+        let mut ink = Ink::default();
+        ink.begin(pt(20.0, 20.0), BLACK);
+        assert!(ink.add_layer());
+        ink.set_current_layer(0);
+        assert!(ink.pick_ask_layer());
+        assert_eq!((ink.current_layer(), ink.layers().len()), (2, 3), "added on top");
+        assert!(ink.layers()[2].ask && !ink.layers()[0].ask);
+        ink.set_current_layer(0);
+        assert!(ink.pick_ask_layer());
+        assert_eq!((ink.current_layer(), ink.layers().len()), (2, 3), "picked, not added again");
+        assert!(!ink.set_all_visible(false).is_empty());
+        assert!(ink.layers().iter().all(|l| !l.visible));
+        ink.set_all_visible(true);
+        assert!(ink.layers().iter().all(|l| l.visible));
+        assert_eq!(Layer::from_flags(Layer { visible: false, ask: true }.flags()), Layer { visible: false, ask: true });
+
+        let mut full = Ink::default();
+        while full.add_layer() {}
+        assert!(!full.pick_ask_layer(), "no room: asking stays where it is");
     }
 
     #[test]

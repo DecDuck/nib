@@ -155,6 +155,7 @@ fn start(ui: &AppWindow, library: &Rc<LibraryUi>) -> Box<dyn App> {
             "down" => LayerOp::Move(-1),
             "pick" => LayerOp::Pick(i.max(0) as usize),
             "toggle" => LayerOp::ToggleVisible(i.max(0) as usize),
+            "all" => LayerOp::ShowAll(i != 0),
             _ => return,
         };
         q.borrow_mut().layers.push(op);

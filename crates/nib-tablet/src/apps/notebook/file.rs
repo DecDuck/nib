@@ -1,6 +1,6 @@
 //! The notebook file (`*.ink`): little-endian binary,
 //! `b"NIB\x04"`, `[u8 template, u8 layer count, u8 current layer, 0]`, one
-//! flags byte per layer (bit 0 = visible), the 16-byte thread id (the Ask
+//! flags byte per layer (bit 0 = visible, bit 1 = the Ask layer), the 16-byte thread id (the Ask
 //! brush's conversation; zero = none yet), `u32` stroke count, then per
 //! stroke `[r, g, b, layer]` (bit 7 of `layer`: a highlighter stroke), `u32`
 //! point count and that many `(f32 x, f32 y, f32 radius)`. Version 3 files
@@ -150,7 +150,7 @@ pub fn encode(notebook: &Notebook) -> Vec<u8> {
     let current = notebook.current_layer.min(layers.len() - 1) as u8;
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&[notebook.template.to_byte(), layers.len() as u8, current, 0]);
-    out.extend(layers.iter().map(|l| u8::from(l.visible)));
+    out.extend(layers.iter().map(Layer::flags));
     out.extend_from_slice(&notebook.thread);
     out.extend_from_slice(&(strokes.len() as u32).to_le_bytes());
     for s in strokes {
@@ -180,7 +180,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<Notebook> {
             let head = take(4)?.to_vec();
             nb.template = Template::from_byte(head[0]);
             let flags = take(head[1] as usize)?;
-            nb.layers = flags.iter().take(MAX_LAYERS).map(|f| Layer { visible: f & 1 != 0 }).collect();
+            nb.layers = flags.iter().take(MAX_LAYERS).map(|&f| Layer::from_flags(f)).collect();
             if nb.layers.is_empty() {
                 nb.layers.push(Layer::default());
             }
@@ -239,7 +239,7 @@ pub mod tests {
             StrokeData { layer: 2, ..stroke(Bgrx::new(0, 0, 0), 1) },
             StrokeData { layer: 1, highlight: true, ..stroke(Bgrx::new(255, 220, 0), 3) },
         ]);
-        nb.layers = vec![Layer { visible: true }, Layer { visible: false }, Layer { visible: true }];
+        nb.layers = vec![Layer::default(), Layer { visible: false, ask: false }, Layer { visible: true, ask: true }];
         nb.current_layer = 2;
         assert_eq!(decode(&encode(&nb)).unwrap(), nb);
         assert_eq!(nb.visible_strokes().len(), 2);
@@ -268,7 +268,7 @@ pub mod tests {
     #[test]
     fn threads_round_trip_and_version_3_files_have_none() {
         let mut nb = notebook(vec![stroke(Bgrx::new(1, 2, 3), 2)]);
-        nb.layers = vec![Layer { visible: true }, Layer { visible: false }];
+        nb.layers = vec![Layer::default(), Layer { visible: false, ask: false }];
         nb.thread = [7; 16];
         assert_eq!(decode(&encode(&nb)).unwrap(), nb);
         let old = decode(&v3_bytes(&nb)).unwrap();

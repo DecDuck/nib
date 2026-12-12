@@ -99,12 +99,22 @@ fn reading(ui: &NotebookUi) -> bool {
     ui.get_reader() && !ui.get_annotate()
 }
 
-/// The layers (bottom first) in the layer flyout.
+/// The layers in the layer flyout, top first. Layers are numbered from the
+/// bottom, the Ask layer left out.
 fn show_layers(ui: &NotebookUi, layers: &[Layer], current: usize) {
-    let rows: Vec<LayerRow> =
-        layers.iter().enumerate().rev().map(|(i, l)| LayerRow { index: i as i32, visible: l.visible }).collect();
+    let mut number = 0;
+    let mut rows: Vec<LayerRow> = layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            number += i32::from(!l.ask);
+            LayerRow { index: i as i32, visible: l.visible, ask: l.ask, number }
+        })
+        .collect();
+    rows.reverse();
     ui.set_layers(Rc::new(slint::VecModel::from(rows)).into());
     ui.set_current_layer(current as i32);
+    ui.set_all_layers_visible(layers.iter().all(|l| l.visible));
 }
 
 /// A file opens with the strip collapsed, flyouts and menus closed, and
@@ -272,9 +282,6 @@ impl App for NotebookApp {
     fn frame(&mut self, cx: &mut AppCx) {
         let requests = std::mem::take(&mut *self.requests.borrow_mut());
         let (select, pen) = (tip(cx.ui()).select, !reading(&NotebookUi::get(cx.ui())));
-        if !requests.layers.is_empty() {
-            self.ask.layers_changed();
-        }
         for op in requests.layers {
             cx.ink.layer_op(op, cx.panel, cx.stride, cx.updates);
         }

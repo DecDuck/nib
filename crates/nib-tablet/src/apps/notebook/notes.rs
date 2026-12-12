@@ -3,7 +3,8 @@
 //! `Book.pdf.nib`, see `store::sidecar`), so they move with it.
 //!
 //! Little-endian binary: `b"NIN\x02"`, `[u8 layer count, u8 current layer,
-//! 0, 0]`, one flags byte per layer (bit 0 = visible, bottom layer first),
+//! 0, 0]`, one flags byte per layer (bit 0 = visible, bit 1 = the Ask layer;
+//! bottom layer first),
 //! the 16-byte thread id (the Ask brush's conversation; zero = none yet),
 //! `u32` page last read, `f32` font size in points (0 = the default; only
 //! reflowable documents use it), `u32` stroke count, then per stroke `u32`
@@ -111,7 +112,7 @@ pub fn encode(notes: &Notes) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&[layers.len() as u8, current, 0, 0]);
-    out.extend(layers.iter().map(|l| u8::from(l.visible)));
+    out.extend(layers.iter().map(Layer::flags));
     out.extend_from_slice(&notes.thread);
     out.extend_from_slice(&(notes.page as u32).to_le_bytes());
     out.extend_from_slice(&notes.font_size.to_le_bytes());
@@ -149,7 +150,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<Notes> {
     let head = take(4)?.to_vec();
     let mut notes = Notes::default();
     let flags = take(head[0] as usize)?;
-    notes.layers = flags.iter().take(MAX_LAYERS).map(|f| Layer { visible: f & 1 != 0 }).collect();
+    notes.layers = flags.iter().take(MAX_LAYERS).map(|&f| Layer::from_flags(f)).collect();
     if notes.layers.is_empty() {
         notes.layers.push(Layer::default());
     }
@@ -186,7 +187,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut notes = Notes { page: 41, font_size: 13.0, current_layer: 1, ..Notes::default() };
-        notes.layers.push(Layer { visible: false });
+        notes.layers.push(Layer { visible: false, ask: true });
         notes.set_strokes(3, vec![stroke(0), stroke(1)]);
         notes.set_strokes(40, vec![stroke(1)]);
         notes.set_strokes(7, vec![]);

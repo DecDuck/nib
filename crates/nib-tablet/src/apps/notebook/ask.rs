@@ -1,9 +1,9 @@
 //! The Ask brush: write a question by hand, pause, and the reply is written
 //! back under it, stroke by stroke, like handwriting.
 //!
-//! - Asking always happens on a layer of its own: the first Ask stroke adds
-//!   one (unless the current layer is still empty), and questions and
-//!   replies go there until another layer is picked.
+//! - Asking happens on the Ask layer, a layer kind of its own (one per
+//!   notebook, shown with the Ask icon): an Ask stroke picks it, and the
+//!   first one adds it on top.
 //! - [`PAUSE`] after the last Ask stroke, the page as it shows (document page,
 //!   ink and all) goes to the nib server as a picture, the question boxed in
 //!   red (`POST /ask`, see nib-server's `ask.rs`), with the file's thread id:
@@ -94,8 +94,6 @@ pub struct Ask {
     call: Option<CallId>,
     inbox: Rc<RefCell<Vec<Event>>>,
     reply: Option<Reply>,
-    /// The layer asking happens on, once it has one.
-    layer: Option<usize>,
 }
 
 impl Ask {
@@ -107,19 +105,12 @@ impl Ask {
         *self = Ask::default();
     }
 
-    /// Layers were changed by hand: the next question gets its own again.
-    pub fn layers_changed(&mut self) {
-        self.layer = None;
-    }
-
-    /// Pen down with the Ask brush: on to the asking layer first.
+    /// Pen down with the Ask brush: on to the Ask layer first (made on top
+    /// the first time; with no room for it, asking stays where it is).
     pub fn before_stroke(&mut self, cx: &mut AppCx) {
-        let current = cx.ink.layers().1;
-        if self.layer != Some(current) {
-            if !cx.ink.current_layer_empty() {
-                cx.ink.layer_op(LayerOp::Add, cx.panel, cx.stride, cx.updates);
-            }
-            self.layer = Some(cx.ink.layers().1);
+        let (layers, current) = cx.ink.layers();
+        if !layers[current].ask {
+            cx.ink.layer_op(LayerOp::Ask, cx.panel, cx.stride, cx.updates);
         }
         self.send_at = None;
     }

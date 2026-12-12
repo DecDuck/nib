@@ -281,9 +281,9 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   stroke a picture of the page (document page and ink, the question boxed in red) goes to the nib server, which asks a
   language model (`docs/server.md`, Ask). The reply streams back and is written under the question in a single-stroke
   script (Hershey Script Simplex), about 40 strokes a second, wet and fast, and dries with one quality refresh like
-  pen ink; on a Ruled page it sits on the lines. It is ordinary ink: saved, erasable, selectable. The first Ask
-  stroke moves to a new layer (unless the current one is empty), and asking stays on it until a layer is picked
-  or changed. Writing pauses while the pen is down, and a new question waits for the reply. Problems (not signed
+  pen ink; on a Ruled page it sits on the lines. It is ordinary ink: saved, erasable, selectable. Asking happens
+  on the Ask layer, a layer kind of its own (one per notebook, layer flag bit 1): an Ask stroke picks it, and the
+  first adds it on top (with all 8 layers used and none of them the Ask layer, asking stays on the current one). Writing pauses while the pen is down, and a new question waits for the reply. Problems (not signed
   in, no model set up) are written the same way, in grey. The brush is listed only when the server has a model:
   opening a file asks (`GET /ai/models`, `check_ask` in `run.rs`); signed out, no models or an older server hide it
   (and a pen on Ask goes back to the ballpoint), an unreachable server leaves it as it was. Each notebook or document is one conversation: its thread
@@ -292,7 +292,9 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
 - Layers: up to 8 per notebook, bottom first. New ink, the eraser and select work on the current layer only,
   and hidden layers aren't drawn. The layer flyout lists them top first: the eye shows or hides a layer, and
   tapping the row picks it and closes the flyout. It opens from the collapsed strip too, which stays collapsed. The footer adds a layer (above the current one), moves the current one up or down,
-  or deletes it with its ink. Inking on a hidden current layer shows it again.
+  or deletes it with its ink; its last button shows or hides every layer (it shows the eye it will set: closed
+  while all are shown). Inking on a hidden current layer shows it again. Layers are numbered from the bottom; the
+  Ask layer has the Ask icon instead of a number, in the flyout and on the strip's layer cell.
 - Brush size is a percent of the brush's own width: presets 60 / 100 / 180 %, and 5–5000 % in the dialog.
 - Simulator: left mouse = touch, right mouse = pen, Shift + right = eraser.
 

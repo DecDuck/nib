@@ -155,6 +155,10 @@ pub enum LayerOp {
     Move(i32),
     Pick(usize),
     ToggleVisible(usize),
+    /// Show (true) or hide every layer.
+    ShowAll(bool),
+    /// Make the Ask layer current, adding it on top if there is none.
+    Ask,
 }
 
 pub type Update = (DirtyRect, Refresh);
@@ -325,6 +329,11 @@ impl Drawing {
                 let visible = self.ink.layers().get(i).is_some_and(|l| l.visible);
                 self.ink.set_layer_visible(i, !visible)
             }
+            LayerOp::ShowAll(visible) => self.ink.set_all_visible(visible),
+            LayerOp::Ask => {
+                self.ink.pick_ask_layer();
+                DirtyRect::default()
+            }
         };
         self.changed = true;
         self.layers_changed = true;
@@ -345,11 +354,6 @@ impl Drawing {
     /// The pen is down (drawing, erasing, selecting).
     pub fn pen_busy(&self) -> bool {
         self.tool.is_some()
-    }
-
-    /// Whether the current layer has no ink.
-    pub fn current_layer_empty(&self) -> bool {
-        self.ink.layer_is_empty(self.ink.current_layer())
     }
 
     /// The panel area of the newest stroke (the one just written).

@@ -461,17 +461,25 @@ fn screenshots() {
     // Not signed in, the reply says so, in grey, as handwriting.
     nb.set_ask_available(true);
     nb.set_brush_index(crate::apps::notebook::ASK_BRUSH as i32);
-    // From the top layer, which has ink: asking gets a layer of its own.
+    // From the top layer, which has ink: asking adds the Ask layer on top.
     nb.invoke_layer_op("pick".into(), 2);
     let layers = nb.get_layers().row_count();
     let question: Vec<(f32, f32)> = (0..=40).map(|i| (160.0 + i as f32 * 12.0, 1500.0 + 30.0 * (i as f32 / 2.0).sin())).collect();
     shot("18-ask-question", pen(&question, true));
-    assert_eq!(nb.get_layers().row_count(), layers + 1, "asking moved to a new layer");
+    assert_eq!(nb.get_layers().row_count(), layers + 1, "asking moved to the Ask layer");
+    assert!(nb.get_layers().row_data(0).unwrap().ask, "on top");
     std::thread::sleep(crate::apps::notebook::ASK_PAUSE);
     REAL_TIME.store(true, std::sync::atomic::Ordering::Relaxed);
     shot("18b-ask-reply", vec![vec![]; 120]);
     REAL_TIME.store(false, std::sync::atomic::Ordering::Relaxed);
     nb.set_brush_index(0);
+    // The layer cell and flyout show the Ask layer by its icon; hide them all.
+    shot("18c-ask-layer", tap_cell(2.0));
+    nb.invoke_layer_op("all".into(), 0);
+    shot("18d-layers-hidden", vec![vec![], vec![]]);
+    assert!(!nb.get_all_layers_visible());
+    nb.invoke_layer_op("all".into(), 1);
+    shot("18e-layers-shown", [vec![vec![]], tap_cell(2.0)].concat());
 
     // Documents open in the notebook's reader mode.
     #[cfg(feature = "reader")]
