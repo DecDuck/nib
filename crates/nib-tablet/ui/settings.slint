@@ -4,7 +4,7 @@
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 import { BatteryGlyph, LevelBar, ListRow, SectionHeader, Toggle } from "widgets.slint";
-import { Shell } from "data.slint";
+import { Shell, Account } from "data.slint";
 import { WifiPane } from "wifi.slint";
 import { AccountPane } from "account.slint";
 
@@ -142,6 +142,11 @@ export component SettingsPage inherits Rectangle {
                 Row { title: "Display"; Value { text: "1620 x 2160 colour e-ink"; } }
                 Row { title: "Shell"; Value { text: "nib 0.1"; } }
                 Row { title: "Display backend"; Value { text: root.backend; } }
+                Row {
+                    title: "nib server";
+                    detail: Account.state == "signed-in" ? Account.email : "";
+                    Value { text: Account.state == "signed-in" ? Account.server : "Not signed in"; }
+                }
                 Row { title: "Licences"; Icon { name: "chevron-right"; size: 20px; } }
             }
 

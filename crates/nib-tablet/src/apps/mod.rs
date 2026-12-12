@@ -17,6 +17,7 @@
 use std::rc::Rc;
 
 use crate::app::{AppWindow, UiHost};
+use crate::calls::Cloud;
 use crate::display::InputEvent;
 use crate::drawing::{Drawing, Update};
 use crate::library_ui::LibraryUi;
@@ -143,6 +144,13 @@ impl<'a> AppCx<'a> {
 
     pub fn library(&self) -> &'a Rc<LibraryUi> {
         &self.host.library
+    }
+
+    /// The nib server, as the signed-in tablet: [`Cloud::call`] and
+    /// [`Cloud::stream`] (see `calls.rs`).
+    #[allow(dead_code)]
+    pub fn cloud(&self) -> &'a Rc<Cloud> {
+        &self.host.cloud
     }
 
     /// The whole page changed under the finger (a page turn): end any drag

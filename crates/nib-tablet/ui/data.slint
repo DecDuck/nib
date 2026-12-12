@@ -155,6 +155,10 @@ export global Account {
     /// through `key`).
     in-out property <bool> edit-open;
     in-out property <string> server-text;
+    /// nib servers found on this network (mDNS), while signed out; shown without the scheme.
+    in-out property <[string]> found;
+    /// Sign in to `found[index]`.
+    callback use-found(int);
 
     callback edit-server();
     /// A key from the on-screen keyboard: a character, or "back".

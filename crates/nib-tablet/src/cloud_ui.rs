@@ -10,13 +10,16 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use nib_client::types::DeviceStatus;
-use slint::{ComponentHandle as _, Global as _, Image, Rgb8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle as _, Global as _, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::app::{Account as AccountUi, AppWindow, Page};
+use crate::calls::Cloud;
 use crate::cloud::{self, Account, Fail, Job, Outcome, Request, Worker};
+use crate::discover;
 
 /// How often finished requests are picked up.
 const TICK: Duration = Duration::from_millis(500);
@@ -40,12 +43,20 @@ struct State {
     path: PathBuf,
     account: Account,
     worker: Worker,
+    /// Apps' calls, which go as this account.
+    cloud: Rc<Cloud>,
     phase: Phase,
     /// Jobs sent and not answered yet.
     busy: usize,
     offline: bool,
     message: String,
     pane_open: bool,
+    /// Servers found on the network (mDNS), while signed out.
+    found: Vec<String>,
+    /// The look for them in progress.
+    looking: Option<Receiver<String>>,
+    /// What `Account.found` shows (it is set only when this changes).
+    shown_found: RefCell<Vec<String>>,
 }
 
 impl State {
@@ -180,7 +191,14 @@ fn handle(s: &mut State, outcome: Outcome, ui: &AppWindow) {
 
 /// Push the state into `Account`, writing only what changed.
 fn show(ui: &AppWindow, s: &State) {
+    s.cloud.set_account(&s.account);
     let a = AccountUi::get(ui);
+    let found = offered(s);
+    if found != *s.shown_found.borrow() {
+        let shown: Vec<SharedString> = found.iter().map(|u| cloud::display_server(u).into()).collect();
+        a.set_found(ModelRc::from(Rc::new(VecModel::from(shown))));
+        *s.shown_found.borrow_mut() = found;
+    }
     let state = match s.phase {
         Phase::SignedOut => "signed-out",
         Phase::Waiting => "waiting",
@@ -208,6 +226,15 @@ fn show(ui: &AppWindow, s: &State) {
     }
 }
 
+/// The servers found that are worth offering: not the one already set, and
+/// only while signed out.
+fn offered(s: &State) -> Vec<String> {
+    match s.phase {
+        Phase::SignedOut => s.found.iter().filter(|u| **u != s.account.server).cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The QR code as an image, at whole panel pixels per module so it stays
 /// sharp. (image, side in panel pixels)
 pub(crate) fn qr_image(text: &str) -> Option<(Image, usize)> {
@@ -232,20 +259,24 @@ fn editable(server: &str) -> String {
     }
 }
 
-/// Hook up `Account` and start the tick. `path` is the account file. Keep the
-/// returned timer alive.
-pub fn attach(ui: &AppWindow, path: PathBuf) -> slint::Timer {
+/// Hook up `Account` and start the tick. `path` is the account file, which
+/// `cloud` was started with. Keep the returned timer alive.
+pub fn attach(ui: &AppWindow, path: PathBuf, cloud: Rc<Cloud>) -> slint::Timer {
     let account = Account::load(&path);
     let signed_in = account.signed_in();
     let state = Rc::new(RefCell::new(State {
         path,
         account,
         worker: Worker::start(),
+        cloud,
         phase: if signed_in { Phase::SignedIn } else { Phase::SignedOut },
         busy: 0,
         offline: false,
         message: String::new(),
         pane_open: false,
+        found: Vec::new(),
+        looking: None,
+        shown_found: RefCell::default(),
     }));
     if signed_in {
         state.borrow_mut().send(Request::Me);
@@ -289,6 +320,17 @@ pub fn attach(ui: &AppWindow, path: PathBuf) -> slint::Timer {
     });
 
     let (weak, st) = (ui.as_weak(), state.clone());
+    a.on_use_found(move |i| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut s = st.borrow_mut();
+        let Some(server) = offered(&s).get(i as usize).cloned() else { return };
+        s.account.server = server;
+        s.save();
+        s.start_sign_in();
+        show(&ui, &s);
+    });
+
+    let (weak, st) = (ui.as_weak(), state.clone());
     a.on_sign_in(move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut s = st.borrow_mut();
@@ -324,6 +366,12 @@ pub fn attach(ui: &AppWindow, path: PathBuf) -> slint::Timer {
         while let Some(outcome) = s.worker.try_recv() {
             handle(&mut s, outcome, &ui);
         }
+        // An app's call was refused: the server no longer knows this tablet.
+        if s.cloud.take_refused() && matches!(s.phase, Phase::SignedIn) {
+            s.account.token.clear();
+            s.save();
+            s.signed_out("This tablet was signed out from the server. Sign in again to use it.");
+        }
         let now = Instant::now();
         if let Phase::Code { device_code, expires, next_poll, .. } = &s.phase {
             if now >= *expires {
@@ -336,14 +384,31 @@ pub fn attach(ui: &AppWindow, path: PathBuf) -> slint::Timer {
         // Opening the pane re-checks: the account file may have been written
         // (an install script), or the device signed out from the web.
         let visible = ui.get_page() == Page::Settings && ui.get_settings_section() == PANE;
-        if visible && !s.pane_open && s.busy == 0 {
-            match s.phase {
-                Phase::SignedOut => s.reload(),
-                Phase::SignedIn => s.send(Request::Me),
-                _ => {}
+        if visible && !s.pane_open {
+            if matches!(s.phase, Phase::SignedOut) && s.looking.is_none() {
+                s.looking = Some(discover::look());
+            }
+            if s.busy == 0 {
+                match s.phase {
+                    Phase::SignedOut => s.reload(),
+                    Phase::SignedIn => s.send(Request::Me),
+                    _ => {}
+                }
             }
         }
         s.pane_open = visible;
+        loop {
+            let Some(rx) = &s.looking else { break };
+            match rx.try_recv() {
+                Ok(url) => {
+                    if !s.found.contains(&url) {
+                        s.found.push(url);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => s.looking = None,
+            }
+        }
         show(&ui, &s);
     });
     timer

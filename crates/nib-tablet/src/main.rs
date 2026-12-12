@@ -6,8 +6,12 @@
 mod app;
 mod apps;
 mod clock;
+// Apps call the server through it; none does yet.
+#[allow(dead_code)]
+mod calls;
 mod cloud;
 mod cloud_ui;
+mod discover;
 mod display;
 mod drawing;
 mod event_loop;

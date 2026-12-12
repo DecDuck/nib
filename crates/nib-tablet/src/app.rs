@@ -8,6 +8,8 @@ use slint::SharedString;
 
 use crate::apps::{self, App};
 use crate::clock;
+use crate::calls::Cloud;
+use crate::cloud;
 use crate::cloud_ui;
 use crate::geom::DirtyRect;
 use crate::library_ui::{self, LibraryUi};
@@ -23,12 +25,17 @@ pub struct UiHost {
     pub ui: AppWindow,
     pub services: Shared,
     pub library: Rc<LibraryUi>,
+    /// The nib server, as the signed-in tablet (`cloud.rs`). Apps reach it as
+    /// `AppCx::cloud`.
+    #[allow(dead_code)]
+    pub cloud: Rc<Cloud>,
     /// The running apps, in `apps::APPS` order.
     pub apps: RefCell<Vec<Box<dyn App>>>,
     sleep: Rc<Cell<bool>>,
     refresh: Rc<Cell<bool>>,
     _timers: [slint::Timer; 4],
     /// Settings > Sync & account's tick (the screenshots stop it to stage states).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) account_timer: slint::Timer,
 }
 
@@ -122,9 +129,10 @@ pub fn build(backend: &str, services: Services, library: Library) -> Result<UiHo
     let [full, cable] = services::attach(&ui, &services);
     let clock = clock::attach(&ui);
     let wifi = wifi_ui::attach(&ui, &services);
-    let account = library.resolve(crate::cloud::FILE).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
-    let account = cloud_ui::attach(&ui, account);
+    let account = library.resolve(cloud::FILE).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    let cloud = Cloud::start(&cloud::Account::load(&account));
+    let account = cloud_ui::attach(&ui, account, cloud.clone());
     let library = library_ui::attach(&ui, library);
     let apps = RefCell::new(apps::APPS.iter().map(|a| (a.start)(&ui, &library)).collect());
-    Ok(UiHost { ui, services, library, apps, sleep, refresh, _timers: [full, cable, clock, wifi], account_timer: account })
+    Ok(UiHost { ui, services, library, cloud, apps, sleep, refresh, _timers: [full, cable, clock, wifi], account_timer: account })
 }

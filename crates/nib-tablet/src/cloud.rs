@@ -8,9 +8,11 @@
 //! `server` and `token` (see nib-server's `install.rs`).
 //!
 //! Requests go through `nib-client` on a thread of their own with a
-//! single-threaded tokio runtime: the UI hands it a [`Job`] and picks the
-//! [`Outcome`] up from a timer, so nothing on screen or under the pen ever
-//! waits for the network. Jobs run one at a time, in order.
+//! single-threaded tokio runtime, so nothing on screen or under the pen ever
+//! waits for the network. Two of them:
+//! - [`Worker`], for signing in (`cloud_ui.rs`): the UI hands it a [`Job`]
+//!   and picks the [`Outcome`] up from a timer. Jobs run one at a time.
+//! - `Cloud` (`calls.rs`), for apps.
 
 use std::fs;
 use std::io;
@@ -19,7 +21,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use nib_client::Client;
+pub use nib_client::Client;
 use nib_client::types::{CreateDeviceCodeRequest, DeviceCode, DeviceTokenRequest, DeviceTokenResponse, User};
 
 /// The account file in the library root.
@@ -116,15 +118,18 @@ pub enum Fail {
 }
 
 impl Fail {
-    fn from(e: nib_client::Error<()>) -> Self {
+    /// What a `nib-client` call's error means for the tablet.
+    pub fn from<E: std::fmt::Debug>(e: nib_client::Error<E>) -> Self {
         match e.status().map(|s| s.as_u16()) {
             Some(401) => Fail::SignedOut,
             Some(404) => Fail::NotFound,
             Some(code) => Fail::Server(format!("the server answered {code}")),
             None => match e {
                 nib_client::Error::CommunicationError(e) => Fail::Unreachable(e.to_string()),
-                nib_client::Error::InvalidResponsePayload(..) => Fail::Server("that doesn't look like a nib server".into()),
-                e => Fail::Server(e.to_string()),
+                nib_client::Error::InvalidResponsePayload(..) => {
+                    Fail::Server("that doesn't look like a nib server, or it is an older version".into())
+                }
+                e => Fail::Server(format!("{e:?}")),
             },
         }
     }
@@ -232,7 +237,7 @@ async fn run(job: Job) -> Outcome {
 }
 
 /// A client for `server`'s API, sending `token` if there is one.
-fn client(server: &str, token: &str) -> Result<Client, String> {
+pub(crate) fn client(server: &str, token: &str) -> Result<Client, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // ring, not aws-lc-rs (rustls's choice, for post-quantum key exchange):
