@@ -18,7 +18,7 @@ this app may serve under `/api`.
 
 | File | What |
 |---|---|
-| `app/composables/api.ts` | `useApi()` (`$fetch` with the token), API types, the token cookie |
+| `app/composables/api.ts` | `useApi()` (`$fetch` signed in by the session cookie, with the CSRF header), API types |
 | `app/composables/useAuth.ts` | Sign in and out, the signed-in user |
 | `app/middleware/auth.global.ts` | Every page needs a signed-in user unless its meta says `public: true`; `admin: true` needs an admin |
 | `app/types/api.d.ts` | Generated from nib-server's OpenAPI spec: `pnpm gen:api` after the API changes |

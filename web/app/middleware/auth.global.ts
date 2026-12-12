@@ -4,8 +4,8 @@ export default defineNuxtRouteMiddleware(async (to) => {
   if (to.meta.public) {
     return
   }
-  const { user, token, fetchUser } = useAuth()
-  if (!user.value && token.value) {
+  const { user, fetchUser } = useAuth()
+  if (!user.value) {
     await fetchUser()
   }
   if (!user.value) {

@@ -1,37 +1,32 @@
-import type { LoginResponse, User } from './api'
+import type { User } from './api'
 
+/**
+ * The signed-in user. The session itself is an httpOnly cookie that
+ * nib-server sets (`POST /api/session`) and page scripts never see, so the
+ * only sign of it here is `/me` answering.
+ */
 export function useAuth() {
-  const token = useToken()
   const user = useState<User | null>('user', () => null)
   const api = useApi()
 
   async function login(email: string, password: string) {
-    const res = await api<LoginResponse>('/auth/login', {
-      method: 'POST',
-      body: { email, password, label: 'web' }
-    })
-    token.value = res.token
-    user.value = res.user
+    user.value = await api<User>('/session', { method: 'POST', body: { email, password } })
   }
 
   async function logout() {
-    // Revoke the token on the server; forget it here whatever happens.
-    await api('/auth/logout', { method: 'POST' }).catch(() => {})
-    token.value = null
+    // Revoke the session and clear the cookie; forget the user here whatever happens.
+    await api('/session', { method: 'DELETE' }).catch(() => {})
     user.value = null
     await navigateTo('/login')
   }
 
-  /** Load the signed-in user from the token, if there is one. */
+  /** Load the signed-in user, if the cookie still signs someone in. */
   async function fetchUser() {
-    if (!token.value) {
-      return null
-    }
     user.value = await api<User>('/me').catch(() => null)
     return user.value
   }
 
   const isAdmin = computed(() => user.value?.role === 'admin')
 
-  return { token, user, isAdmin, login, logout, fetchUser }
+  return { user, isAdmin, login, logout, fetchUser }
 }

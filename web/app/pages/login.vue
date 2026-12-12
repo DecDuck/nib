@@ -32,7 +32,11 @@ async function onSubmit(event: FormSubmitEvent<{ email: string, password: string
     await navigateTo(next.value)
   } catch (err) {
     const status = (err as { status?: number }).status
-    error.value = status === 401 ? 'That email and password don\'t match.' : errorMessage(err)
+    error.value = status === 401
+      ? 'That email and password don\'t match.'
+      : status === 429
+        ? 'Too many wrong passwords for this email. Try again in 15 minutes.'
+        : errorMessage(err)
   } finally {
     loading.value = false
   }
