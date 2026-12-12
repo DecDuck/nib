@@ -233,6 +233,7 @@ fn demo_library() -> crate::store::Library {
         pts: (0..80).map(|i| Pt { x: 80.0 + i as f32 * 16.0, y: y + amp * (i as f32 / 8.0).sin(), r: 4.0 }).collect(),
         layer: 0,
         highlight: false,
+        halo: false,
     };
     // A straight highlighter pass from x0 to x1.
     let highlight = |color: Bgrx, y: f32, x0: f32, x1: f32| StrokeData {
@@ -240,6 +241,7 @@ fn demo_library() -> crate::store::Library {
         pts: vec![Pt { x: x0, y, r: 22.0 }, Pt { x: x1, y: y + 4.0, r: 22.0 }],
         layer: 0,
         highlight: true,
+        halo: false,
     };
     let yellow = Bgrx::new(0xff, 0xd6, 0x00);
     let red = Bgrx::new(0xd3, 0x2f, 0x2f);

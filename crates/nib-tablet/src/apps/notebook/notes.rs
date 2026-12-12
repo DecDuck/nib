@@ -8,7 +8,7 @@
 //! the 16-byte thread id (the Ask brush's conversation; zero = none yet),
 //! `u32` page last read, `f32` font size in points (0 = the default; only
 //! reflowable documents use it), `u32` stroke count, then per stroke `u32`
-//! page, `[r, g, b, layer]` (bit 7 of `layer`: a highlighter stroke), `u32` point count and that many
+//! page, `[r, g, b, layer]` (bit 7 of `layer`: a highlighter stroke; bit 6: with a halo), `u32` point count and that many
 //! `(f32 x, f32 y, f32 radius)` in page points (1/72 in) from the page's
 //! top-left corner, so notes stay put whatever size the page is drawn at.
 
@@ -168,8 +168,8 @@ pub fn decode(bytes: &[u8]) -> io::Result<Notes> {
         let n = u32_at(take(4)?) as usize;
         let raw = take(n.checked_mul(12).ok_or_else(bad)?)?;
         let pts = raw.as_chunks::<12>().0.iter().map(|p| Pt { x: f32_at(&p[0..4]), y: f32_at(&p[4..8]), r: f32_at(&p[8..12]) }).collect();
-        let (layer, highlight) = StrokeData::from_layer_byte(c[3]);
-        let stroke = StrokeData { color: Bgrx::new(c[0], c[1], c[2]), pts, layer: layer.min(top), highlight };
+        let (layer, highlight, halo) = StrokeData::from_layer_byte(c[3]);
+        let stroke = StrokeData { color: Bgrx::new(c[0], c[1], c[2]), pts, layer: layer.min(top), highlight, halo };
         notes.pages.entry(page).or_default().push(stroke);
     }
     Ok(notes)
@@ -181,7 +181,7 @@ mod tests {
     use crate::store::tests::temp_library;
 
     fn stroke(layer: u8) -> StrokeData {
-        StrokeData { color: Bgrx::new(1, 2, 3), pts: vec![Pt { x: 10.5, y: 20.0, r: 0.8 }, Pt { x: 11.0, y: 21.0, r: 0.9 }], layer, highlight: layer == 1 }
+        StrokeData { color: Bgrx::new(1, 2, 3), pts: vec![Pt { x: 10.5, y: 20.0, r: 0.8 }, Pt { x: 11.0, y: 21.0, r: 0.9 }], layer, highlight: layer == 1, halo: layer == 2 }
     }
 
     #[test]

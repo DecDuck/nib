@@ -791,7 +791,7 @@ mod tests {
                         Pt { x: x0 + t * 110.0 + 8.0 * (t * 40.0).cos(), y: y0 + 14.0 * (t * 40.0).sin(), r: 2.5 }
                     })
                     .collect();
-                strokes.push(StrokeData { color: INK_BLACK, pts, layer: 0, highlight: false });
+                strokes.push(StrokeData { color: INK_BLACK, pts, layer: 0, highlight: false, halo: false });
             }
         }
         d.load(&strokes, &[Layer::default()], 0, (0.0, 0.0), None);
@@ -922,7 +922,7 @@ mod tests {
     fn scaled_ink_round_trips_and_the_pen_can_be_off() {
         let (mut d, mut px) = setup();
         let mut out = Vec::new();
-        let page = [StrokeData { color: Bgrx::new(0, 0, 0), pts: vec![Pt { x: 10.0, y: 20.0, r: 1.0 }], layer: 0, highlight: false }];
+        let page = [StrokeData { color: Bgrx::new(0, 0, 0), pts: vec![Pt { x: 10.0, y: 20.0, r: 1.0 }], layer: 0, highlight: false, halo: false }];
         d.load_scaled(&page, &[Layer::default()], 0, (10.0, 10.0), 2.0, Some(80.0));
         let back = d.export_scaled((10.0, 10.0), 2.0);
         assert_eq!(back[0].pts[0], Pt { x: 10.0, y: 20.0, r: 1.0 }, "page units in, page units out");

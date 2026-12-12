@@ -2,7 +2,7 @@
 //! `b"NIB\x04"`, `[u8 template, u8 layer count, u8 current layer, 0]`, one
 //! flags byte per layer (bit 0 = visible, bit 1 = the Ask layer), the 16-byte thread id (the Ask
 //! brush's conversation; zero = none yet), `u32` stroke count, then per
-//! stroke `[r, g, b, layer]` (bit 7 of `layer`: a highlighter stroke), `u32`
+//! stroke `[r, g, b, layer]` (bit 7 of `layer`: a highlighter stroke; bit 6: with a halo, an Ask reply), `u32`
 //! point count and that many `(f32 x, f32 y, f32 radius)`. Version 3 files
 //! (`b"NIB\x03"`) have no thread id. Version 2 files
 //! (`b"NIB\x02"`, `[template, 0, 0, 0]`, no layer table, the fourth colour
@@ -202,12 +202,12 @@ pub fn decode(bytes: &[u8]) -> io::Result<Notebook> {
     for _ in 0..count {
         let c = take(4)?;
         let color = Bgrx::new(c[0], c[1], c[2]);
-        let (layer, highlight) = StrokeData::from_layer_byte(c[3]);
+        let (layer, highlight, halo) = StrokeData::from_layer_byte(c[3]);
         let layer = if layered { layer.min(top) } else { 0 };
         let n = u32_at(take(4)?) as usize;
         let raw = take(n.checked_mul(12).ok_or_else(bad)?)?;
         let pts = raw.as_chunks::<12>().0.iter().map(|p| Pt { x: f32_at(&p[0..4]), y: f32_at(&p[4..8]), r: f32_at(&p[8..12]) }).collect();
-        strokes.push(StrokeData { color, pts, layer, highlight });
+        strokes.push(StrokeData { color, pts, layer, highlight, halo });
     }
     nb.strokes = strokes;
     Ok(nb)
@@ -219,7 +219,7 @@ pub mod tests {
     use crate::store::tests::temp_library;
 
     fn stroke(color: Bgrx, n: usize) -> StrokeData {
-        StrokeData { color, pts: (0..n).map(|i| Pt { x: i as f32, y: 2.0 * i as f32, r: 1.5 }).collect(), layer: 0, highlight: false }
+        StrokeData { color, pts: (0..n).map(|i| Pt { x: i as f32, y: 2.0 * i as f32, r: 1.5 }).collect(), layer: 0, highlight: false, halo: false }
     }
 
     fn notebook(strokes: Vec<StrokeData>) -> Notebook {

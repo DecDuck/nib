@@ -283,7 +283,9 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   handwriting font (EMS Pepita, SIL Open Font License, `script-LICENSE.txt`), about 40 strokes a second, wet and
   fast. Each stroke fades in: it appears as a sparse 1-bit dither that fills in over three 70 ms steps (all fast
   refreshes, `ink::FADE_LEVELS`, `drawing::FADE_STEP`), and the reply dries with one quality refresh like
-  pen ink; on a Ruled page it sits on the lines. It is ordinary ink: saved, erasable, selectable. Asking happens
+  pen ink; on a Ruled page it sits on the lines. It has a slight white halo (`ink::HALO`, 3 px): dark ink and print
+  around its strokes are cleared, light ruled lines and highlighter tints kept, so it reads over anything (stroke
+  layer byte bit 6). It is ordinary ink: saved, erasable, selectable. Asking happens
   on the Ask layer, a layer kind of its own (one per notebook, layer flag bit 1): an Ask stroke picks it, and the
   first adds it on top (with all 8 layers used and none of them the Ask layer, asking stays on the current one). Writing pauses while the pen is down, and a new question waits for the reply. Problems (not signed
   in, no model set up) are written the same way, in grey. The brush is listed only when the server has a model:

@@ -199,7 +199,7 @@ mod tests {
         let red = Bgrx::new(200, 0, 0);
         // A horizontal line across the middle of a 1200 px wide canvas.
         let pts = (0..=12).map(|i| Pt { x: i as f32 * 100.0, y: 600.0, r: 4.0 }).collect();
-        let buf = sheet(&[StrokeData { color: red, pts, layer: 0, highlight: false }], 1200.0);
+        let buf = sheet(&[StrokeData { color: red, pts, layer: 0, highlight: false, halo: false }], 1200.0);
         assert_eq!((buf.width(), buf.height()), SIZE);
         let at = |x: u32, y: u32| buf.as_slice()[(y * SIZE.0 + x) as usize];
         assert_eq!(at(120, 120).a, 255, "line lands at 600 * 0.2 = 120");
@@ -210,7 +210,7 @@ mod tests {
     fn ink_left_of_the_origin_is_shifted_into_view() {
         let red = Bgrx::new(200, 0, 0);
         let pts = (0..=6).map(|i| Pt { x: -600.0 + i as f32 * 100.0, y: -100.0, r: 4.0 }).collect();
-        let buf = sheet(&[StrokeData { color: red, pts, layer: 0, highlight: false }], 1200.0);
+        let buf = sheet(&[StrokeData { color: red, pts, layer: 0, highlight: false, halo: false }], 1200.0);
         let at = |x: u32, y: u32| buf.as_slice()[(y * SIZE.0 + x) as usize];
         assert_eq!(at(60, 1).a, 255, "the stroke now starts at the top-left");
     }

@@ -42,7 +42,16 @@ struct Stroke {
     /// Fading in (written by the app): the dither stage, 1 to
     /// [`FADE_STAGES`]; 0 = shown whole.
     fade: u8,
+    /// Written by the app (the Ask brush's replies): [`HALO`] around it is
+    /// cleared of dark ink and print, so it reads over anything.
+    halo: bool,
 }
+
+/// How far past a haloed stroke's edge dark pixels are whitened.
+pub const HALO: f32 = 3.0;
+/// Pixels darker than this (luma, 0-255) are cleared by a halo; lighter ones
+/// (ruled lines, highlighter tints, paper) are left.
+const HALO_DARK: u32 = 160;
 
 /// Stages a stroke fades in through, as a share of its pixels (of 16, on an
 /// ordered 4x4 dither): it stays 1-bit, so the fast waveform can show it.
@@ -59,18 +68,21 @@ pub struct StrokeData {
     /// A highlighter stroke: a translucent tint over what is under it, not
     /// solid ink.
     pub highlight: bool,
+    /// With a white halo (an Ask reply).
+    pub halo: bool,
 }
 
 impl StrokeData {
     /// The layer byte as stored: the layer index, with bit 7 set for a
-    /// highlighter stroke (files from before highlighters never set it).
+    /// highlighter stroke and bit 6 for one with a halo (older files set
+    /// neither).
     pub fn layer_byte(&self) -> u8 {
-        self.layer | if self.highlight { 0x80 } else { 0 }
+        self.layer | if self.highlight { 0x80 } else { 0 } | if self.halo { 0x40 } else { 0 }
     }
 
-    /// Split a stored layer byte into (layer, highlight).
-    pub fn from_layer_byte(b: u8) -> (u8, bool) {
-        (b & 0x7f, b & 0x80 != 0)
+    /// Split a stored layer byte into (layer, highlight, halo).
+    pub fn from_layer_byte(b: u8) -> (u8, bool, bool) {
+        (b & 0x3f, b & 0x80 != 0, b & 0x40 != 0)
     }
 }
 
@@ -133,6 +145,14 @@ fn bbox_of(pts: &[Pt]) -> DirtyRect {
     pts.iter().fold(DirtyRect::default(), |a, &p| a.union(bounds(p)))
 }
 
+/// A stroke's area: its halo's too, if it has one.
+fn stroke_bbox(pts: &[Pt], halo: bool) -> DirtyRect {
+    if !halo {
+        return bbox_of(pts);
+    }
+    pts.iter().fold(DirtyRect::default(), |a, &p| a.union(bounds(Pt { r: p.r + HALO, ..p })))
+}
+
 impl Ink {
     pub fn new(wet_style: WetStyle) -> Self {
         Self { strokes: Vec::new(), layers: vec![Layer::default()], current: 0, wet_style }
@@ -148,17 +168,18 @@ impl Ink {
     /// [`begin`](Self::begin), for a highlighter stroke if `highlight`.
     pub fn begin_stroke(&mut self, p: Pt, color: Bgrx, highlight: bool) -> DirtyRect {
         let bbox = bounds(p);
-        self.strokes.push(Stroke { pts: vec![p], color, wet: true, bbox, layer: self.current as u8, highlight, fade: 0 });
+        self.strokes.push(Stroke { pts: vec![p], color, wet: true, bbox, layer: self.current as u8, highlight, fade: 0, halo: false });
         bbox
     }
 
     /// A whole stroke at once on the current layer, wet (drawn by the app,
     /// not the pen: the Ask brush's reply). Returns its area.
-    pub fn push_stroke(&mut self, pts: Vec<Pt>, color: Bgrx, fade: bool) -> DirtyRect {
-        let bbox = bbox_of(&pts);
+    /// `written` (by the app, not the pen): it fades in, and has a halo.
+    pub fn push_stroke(&mut self, pts: Vec<Pt>, color: Bgrx, written: bool) -> DirtyRect {
+        let bbox = stroke_bbox(&pts, written);
         if !pts.is_empty() {
-            let fade = u8::from(fade);
-            self.strokes.push(Stroke { pts, color, wet: true, bbox, layer: self.current as u8, highlight: false, fade });
+            let (fade, halo) = (u8::from(written), written);
+            self.strokes.push(Stroke { pts, color, wet: true, bbox, layer: self.current as u8, highlight: false, fade, halo });
         }
         bbox
     }
@@ -379,7 +400,7 @@ impl Ink {
             }
             area = area.union(near.intersect(s.bbox));
             for run in pts.split(reach).filter(|r| !r.is_empty()) {
-                out.push(Stroke { pts: run.to_vec(), bbox: bbox_of(run), ..s.clone() });
+                out.push(Stroke { pts: run.to_vec(), bbox: stroke_bbox(run, s.halo), ..s.clone() });
             }
         }
         self.strokes = out;
@@ -424,7 +445,7 @@ impl Ink {
             for i in 1..=pts.len() {
                 if i == pts.len() || flags[i] != flags[start] {
                     let run = &pts[start..i];
-                    let piece = Stroke { pts: run.to_vec(), bbox: bbox_of(run), ..s.clone() };
+                    let piece = Stroke { pts: run.to_vec(), bbox: stroke_bbox(run, s.halo), ..s.clone() };
                     if flags[start] { picked.push(piece) } else { kept.push(piece) }
                     start = i;
                 }
@@ -474,7 +495,7 @@ impl Ink {
         let shift = |p: &Pt| Pt { x: p.x - origin.0, y: p.y - origin.1, r: p.r };
         self.strokes
             .iter()
-            .map(|s| StrokeData { color: s.color, pts: s.pts.iter().map(shift).collect(), layer: s.layer, highlight: s.highlight })
+            .map(|s| StrokeData { color: s.color, pts: s.pts.iter().map(shift).collect(), layer: s.layer, highlight: s.highlight, halo: s.halo })
             .collect()
     }
 
@@ -486,7 +507,7 @@ impl Ink {
         for s in strokes.iter().filter(|s| !s.pts.is_empty()) {
             let pts: Vec<Pt> = s.pts.iter().map(place).collect();
             let layer = s.layer.min(MAX_LAYERS as u8 - 1);
-            self.strokes.push(Stroke { bbox: bbox_of(&pts), pts, color: s.color, wet: false, layer, highlight: s.highlight, fade: 0 });
+            self.strokes.push(Stroke { bbox: stroke_bbox(&pts, s.halo), pts, color: s.color, wet: false, layer, highlight: s.highlight, fade: 0, halo: s.halo });
         }
         let current = self.current;
         let layers = self.layers.clone();
@@ -501,7 +522,7 @@ impl Ink {
                 p.x += dx;
                 p.y += dy;
             }
-            s.bbox = bbox_of(&s.pts);
+            s.bbox = stroke_bbox(&s.pts, s.halo);
         }
     }
 
@@ -511,9 +532,31 @@ impl Ink {
     pub fn paint(&self, px: &mut [Bgrx], stride: usize, clip: DirtyRect) {
         let mut hits: Vec<&Stroke> =
             self.strokes.iter().filter(|s| self.visible(s.layer) && !s.bbox.intersect(clip).is_empty()).collect();
-        // Stable: strokes keep their order within a layer.
-        hits.sort_by_key(|s| s.layer);
-        for s in hits {
+        // Stable: strokes keep their order within a layer, haloed ones last.
+        hits.sort_by_key(|s| (s.layer, s.halo));
+        let mut i = 0;
+        while i < hits.len() {
+            let s = hits[i];
+            if !s.halo {
+                self.paint_stroke(px, stride, clip, s);
+                i += 1;
+                continue;
+            }
+            // A layer's haloed strokes: all the halos, then the strokes, so
+            // they don't cut into each other.
+            let group = hits[i..].iter().take_while(|t| t.layer == s.layer).count();
+            for t in &hits[i..i + group] {
+                trace(&t.pts, clip, |p| knock_out(px, stride, clip, Pt { r: p.r + HALO, ..p }));
+            }
+            for t in &hits[i..i + group] {
+                self.paint_stroke(px, stride, clip, t);
+            }
+            i += group;
+        }
+    }
+
+    fn paint_stroke(&self, px: &mut [Bgrx], stride: usize, clip: DirtyRect, s: &Stroke) {
+        {
             let area = clip.intersect(s.bbox);
             if s.highlight {
                 highlight(px, stride, area, &s.pts, s.color, s.wet);
@@ -723,6 +766,20 @@ pub fn stamp(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt, color: Bgrx
     });
 }
 
+/// A halo's disc: dark pixels in it turn white.
+fn knock_out(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt) {
+    disc_rows(clip, p, |y, x0, x1| {
+        let row = y as usize * stride;
+        if let Some(span) = px.get_mut(row + x0 as usize..row + x1 as usize) {
+            for c in span {
+                if (c.r as u32 * 77 + c.g as u32 * 150 + c.b as u32 * 29) >> 8 < HALO_DARK {
+                    *c = Bgrx::WHITE;
+                }
+            }
+        }
+    });
+}
+
 /// A disc with `level` of every 16 pixels set to `color`, on a fixed 4x4
 /// ordered dither, so overlapping discs don't darken it: a stroke fading in.
 fn dither(px: &mut [Bgrx], stride: usize, clip: DirtyRect, p: Pt, color: Bgrx, level: u8) {
@@ -906,6 +963,32 @@ mod tests {
     }
 
     #[test]
+    fn written_strokes_clear_dark_pixels_around_them() {
+        let grey = Bgrx::new(200, 200, 200);
+        let mut ink = Ink::default();
+        // Pen ink across the page, then a written stroke down through it.
+        ink.begin(Pt { x: 5.0, y: 30.0, r: 3.0 }, BLACK);
+        ink.extend(Pt { x: 60.0, y: 30.0, r: 3.0 });
+        ink.dry();
+        ink.push_stroke(vec![Pt { x: 30.0, y: 5.0, r: 1.5 }, Pt { x: 30.0, y: 60.0, r: 1.5 }], BLACK, true);
+        ink.dry();
+        // A light ruled line under it all.
+        let mut px = vec![Bgrx::WHITE; W * W];
+        for x in 0..W {
+            px[40 * W + x] = grey;
+        }
+        ink.paint(&mut px, W, ALL);
+        assert_eq!(px[30 * W + 33], Bgrx::WHITE, "the pen ink is cleared beside the written stroke");
+        assert_eq!(px[30 * W + 45], BLACK, "and kept further off");
+        assert_ne!(px[30 * W + 30], Bgrx::WHITE, "the written stroke is drawn");
+        assert_eq!(px[40 * W + 33], grey, "light lines stay");
+        let saved = ink.export((0.0, 0.0));
+        assert!(saved[saved.len() - 1].halo && !saved[0].halo);
+        let byte = saved[saved.len() - 1].layer_byte();
+        assert_eq!(StrokeData::from_layer_byte(byte), (0, false, true));
+    }
+
+    #[test]
     fn written_strokes_fade_in_through_dithered_stages() {
         let mut ink = Ink::new(WetStyle::Black);
         let pts: Vec<Pt> = (0..40).map(|i| Pt { x: 10.0 + i as f32, y: 30.0, r: 4.0 }).collect();
@@ -1007,7 +1090,7 @@ mod tests {
         // Saved and loaded, it is still a highlighter.
         let saved = ink.export((0.0, 0.0));
         assert!(saved[1].highlight && !saved[0].highlight);
-        assert_eq!(StrokeData::from_layer_byte(saved[1].layer_byte()), (0, true));
+        assert_eq!(StrokeData::from_layer_byte(saved[1].layer_byte()), (0, true, false));
     }
 
     #[test]

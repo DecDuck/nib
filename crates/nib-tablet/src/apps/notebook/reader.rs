@@ -179,7 +179,7 @@ mod tests {
         d.set_canvas(crate::geom::DirtyRect::new(0, 0, 810, 1080));
         r.load_ink(&mut d, (0.0, 0.0), 1080.0);
         // A stroke on page 1, in page points.
-        r.notes.set_strokes(0, vec![StrokeData { color: Bgrx::new(0, 0, 0), pts: vec![Pt { x: 100.0, y: 100.0, r: 1.0 }], layer: 0, highlight: false }]);
+        r.notes.set_strokes(0, vec![StrokeData { color: Bgrx::new(0, 0, 0), pts: vec![Pt { x: 100.0, y: 100.0, r: 1.0 }], layer: 0, highlight: false, halo: false }]);
         r.load_ink(&mut d, (0.0, 0.0), 1080.0);
         let shown = d.export((0.0, 0.0))[0].pts[0];
         let p = r.place();
