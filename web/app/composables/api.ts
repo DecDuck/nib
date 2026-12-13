@@ -12,6 +12,9 @@ export type DeviceApproval = Schemas['DeviceApproval']
 export type InstallLink = Schemas['InstallLink']
 export type PasswordChanged = Schemas['PasswordChanged']
 export type AiModels = Schemas['AiModels']
+export type SyncEntry = Schemas['SyncEntry']
+export type FileList = Schemas['FileList']
+export type FilesChanged = Schemas['FilesChanged']
 
 /**
  * `$fetch` for nib-server, signed in by the session cookie. In the browser it

@@ -1,0 +1,113 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select path, kind, hash, size, deleted, rev, modified, device_id from sync_entries\n             where user_id = $1 and path = $2 for update",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "deleted",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "deleted"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "rev",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "rev"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "modified",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "modified"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "device_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "device_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "939798915b87711756c39840dec202682aa5c03c3fbcd52e6ddd7e29bf841be3"
+}

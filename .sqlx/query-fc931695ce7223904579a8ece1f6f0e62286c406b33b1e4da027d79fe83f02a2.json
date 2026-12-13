@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "select path, kind, hash, size, deleted, rev, modified, device_id from sync_entries\n         where user_id = $1 and path = $2 for update",
+  "query": "select path, kind, hash, size, deleted, rev, modified, device_id from sync_entries\n         where user_id = $1 and not deleted order by path",
   "describe": {
     "columns": [
       {
@@ -94,8 +94,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -109,5 +108,5 @@
       true
     ]
   },
-  "hash": "85ab964f2bce68cf6f262f74df9024cac73e5dc14bd0d8c3972883ee5580b1a6"
+  "hash": "fc931695ce7223904579a8ece1f6f0e62286c406b33b1e4da027d79fe83f02a2"
 }

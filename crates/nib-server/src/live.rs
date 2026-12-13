@@ -8,8 +8,10 @@
 //! - `{"type": "hello", "user", "device", "rev", "ping"}` first: who you are
 //!   signed in as, your connection's device id (its token), the library's
 //!   newest change and how often (seconds) the server pings.
-//! - `{"type": "sync", "rev", "device"}`: the library changed (`device` did
-//!   it; a device never hears of its own changes).
+//! - `{"type": "sync", "rev", "device"}`: the library changed; `device` did it.
+//!   Every connection hears it, its own too: the web UI's tabs share one
+//!   token, and one tab's change must reach the others. A syncing device
+//!   skips the ones its `hello` says are its own.
 //! - `{"type": "message", "from", "to", "body"}`: from another of your
 //!   devices (or the web UI); `to` null was for all of them.
 //! - `{"type": "resync"}`: events may have been lost; ask for what you need.
@@ -75,7 +77,7 @@ impl Event {
     /// Whether the connection of `device` gets it.
     fn for_device(&self, device: Uuid) -> bool {
         match self {
-            Event::Sync { device: by, .. } => *by != Some(device),
+            Event::Sync { .. } => true,
             Event::Message { from, to, .. } => *from != Some(device) && to.is_none_or(|t| t == device),
             Event::Resync => true,
         }
@@ -311,7 +313,7 @@ mod tests {
     fn events_go_to_the_right_devices() {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let sync = Event::Sync { rev: 3, device: Some(a) };
-        assert!(!sync.for_device(a) && sync.for_device(b), "nobody hears of their own changes");
+        assert!(sync.for_device(a) && sync.for_device(b), "browser tabs share a token");
         let all = Event::Message { from: Some(a), to: None, body: serde_json::json!(1) };
         assert!(!all.for_device(a) && all.for_device(b));
         let one = Event::Message { from: Some(a), to: Some(b), body: serde_json::json!(1) };

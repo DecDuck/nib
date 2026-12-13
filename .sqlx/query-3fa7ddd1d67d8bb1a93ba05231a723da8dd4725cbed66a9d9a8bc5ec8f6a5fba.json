@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "insert into sync_entries (user_id, path, kind, hash, size, deleted, rev, modified, device_id)\n         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n         on conflict (user_id, path) do update set kind = excluded.kind, hash = excluded.hash, size = excluded.size,\n             deleted = excluded.deleted, rev = excluded.rev, modified = excluded.modified, device_id = excluded.device_id\n         returning path, kind, hash, size, deleted, rev, modified, device_id",
+  "query": "select path, kind, hash, size, deleted, rev, modified, device_id from sync_entries\n             where user_id = $1 and starts_with(path, $2) and not deleted order by path for update",
   "describe": {
     "columns": [
       {
@@ -95,14 +95,7 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Text",
-        "Text",
-        "Bytea",
-        "Int8",
-        "Bool",
-        "Int8",
-        "Timestamptz",
-        "Uuid"
+        "Text"
       ]
     },
     "nullable": [
@@ -116,5 +109,5 @@
       true
     ]
   },
-  "hash": "062e91281904bd3396a51b417ab8a988305327fa9fa9d54246c82003c6331a78"
+  "hash": "3fa7ddd1d67d8bb1a93ba05231a723da8dd4725cbed66a9d9a8bc5ec8f6a5fba"
 }

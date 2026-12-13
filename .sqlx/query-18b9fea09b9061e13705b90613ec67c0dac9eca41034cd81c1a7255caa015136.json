@@ -1,0 +1,120 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "insert into sync_entries (user_id, path, kind, hash, size, deleted, rev, modified, device_id)\n             values ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n             on conflict (user_id, path) do update set kind = excluded.kind, hash = excluded.hash, size = excluded.size,\n                 deleted = excluded.deleted, rev = excluded.rev, modified = excluded.modified, device_id = excluded.device_id\n             returning path, kind, hash, size, deleted, rev, modified, device_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "hash",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "deleted",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "deleted"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "rev",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "rev"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "modified",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "modified"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "device_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sync_entries",
+            "name": "device_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int8",
+        "Bool",
+        "Int8",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "18b9fea09b9061e13705b90613ec67c0dac9eca41034cd81c1a7255caa015136"
+}

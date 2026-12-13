@@ -3,6 +3,7 @@ pub mod ask;
 pub mod auth;
 pub mod devices;
 pub mod error;
+pub mod files;
 pub mod install;
 pub mod live;
 pub mod models;
@@ -52,6 +53,10 @@ fn build() -> (OpenAPI, Router<AppState>) {
         .get("/sync/changes", sync::changes)
         .post("/sync/push", sync::push)
         .post("/sync/blobs/missing", sync::missing_blobs)
+        .get("/files", files::list)
+        .post("/files/folder", files::create_folder)
+        .post("/files/move", files::move_file)
+        .post("/files/delete", files::delete_files)
         .route_json_spec("/openapi.json");
 
     server.openapi.info.title = "Nib API".to_string();
@@ -72,6 +77,11 @@ fn build() -> (OpenAPI, Router<AppState>) {
                 .get(sync::get_blob)
                 .layer(axum::extract::DefaultBodyLimit::max(sync::MAX_BLOB)),
         )
+        .route(
+            "/files/upload",
+            axum::routing::put(files::upload).layer(axum::extract::DefaultBodyLimit::max(sync::MAX_BLOB)),
+        )
+        .route("/files/download", axum::routing::get(files::download))
         .route("/live", axum::routing::get(live::live))
         .route("/session", axum::routing::post(session::create_session).delete(session::delete_session));
     (spec, server.freeze().into_router().merge(plain))

@@ -310,3 +310,44 @@ pub struct MissingBlobsResponse {
     /// The ones the server doesn't have: upload them with `PUT /sync/blobs/{hash}`.
     pub missing: Vec<String>,
 }
+
+/// Your library as it is now: every file and folder (not deleted ones).
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct FileList {
+    /// By path.
+    pub entries: Vec<SyncEntry>,
+    /// The newest change: the live connection's `sync` events carry the same number.
+    pub rev: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct NewFolderRequest {
+    /// The new folder's path; its parent must exist.
+    pub path: String,
+}
+
+/// Move or rename a file or folder (with everything in it, and a file's notes).
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct MoveRequest {
+    pub from: String,
+    /// The whole new path; its folder must exist and the name be free.
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct DeleteRequest {
+    /// Files and folders (with everything in them, and a file's notes).
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct FilesChanged {
+    /// Paths changed, notes and what was in folders included.
+    pub changed: i64,
+}
+
+/// A library path, for a query string.
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct PathQuery {
+    pub path: String,
+}

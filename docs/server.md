@@ -177,6 +177,23 @@ Every device signed in to an account has the same library. Server: `sync.rs` (en
   connection opens or says the library changed, when the device pokes it (a save), when a scan every 20 s finds a
   change, and every 10 minutes regardless. `cargo test -p nib-e2e --test sync` runs two devices against the server.
 
+## Files in the web UI
+
+The web UI's Files page (`web/app/pages/files.vue`) shows the synced library and changes it like any other device
+would (`files.rs`). Each change is one sync change (`sync::Changes`: the user's row locked, one `rev`, one `sync`
+event), so tablets pick it up at once and the page itself refreshes on that event (`useLive`), in every tab.
+
+- `GET /files`: every live entry, with the `rev` it is current to. Sidecars (`x.pdf.nib`) are in it; the page shows
+  them as a "Notes" badge on their document rather than as files.
+- `POST /files/folder`, `/files/move` and `/files/delete` (in the spec). A move takes a folder's contents or a
+  document's sidecar along, and refuses a taken name (409) or a folder into itself; a delete takes contents too.
+  Names follow the tablet's rules (no `/`, no leading dot, no `.tmp`). Deleted here, a file is gone from tablets
+  too; their own Trash only catches what is deleted on them.
+- `PUT /files/upload?path=` and `GET /files/download?path=` are plain axum, raw bytes (up to 256 MiB). An upload goes
+  into an existing folder and never replaces anything: a taken name becomes `Name 2.ext`. A download names the file
+  in `Content-Disposition` and is typed by its extension.
+- `cargo test -p nib-e2e --test files` drives these alongside a syncing device.
+
 ## The live connection
 
 `GET /api/live` (`live.rs`, plain axum) is a WebSocket each device keeps open, so the server tells it things as they
@@ -184,7 +201,8 @@ happen instead of being polled. It is meant for everything instant: today "your 
 one user's devices; screen sharing and notifications are to come this way.
 
 - JSON text frames with a `type`. The server says `hello` first (`user`, `device`: the connection's token id, `rev`:
-  the newest library change, `ping`: seconds), then `sync` (`rev`, `device`; nobody hears of their own changes),
+  the newest library change, `ping`: seconds), then `sync` (`rev`, `device`: who changed it; every connection hears
+  it, its own too, since the web UI's tabs share one token, and a syncing device skips its own by `hello`'s id),
   `message` (`from`, `to`, `body`) and `resync` (events may have been lost: ask for what you need). A device may send
   `send` (`to`: a device id or null for all its other ones; `body`: any JSON up to 4000 bytes). Unknown types are
   ignored both ways, so either side can be newer.
@@ -226,7 +244,7 @@ port, and drives it through `nib-client`.
 ## Not done yet
 
 - No way to change a name or role except removing and adding the user.
-- Sync: the web UI doesn't show the library yet, and nothing uses messages between devices yet.
+- Sync: nothing uses messages between devices yet, and the web UI has no version history or Trash.
 
 ## Deploying
 

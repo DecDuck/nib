@@ -5,6 +5,7 @@ const { user, isAdmin, logout } = useAuth()
 
 const links = computed<NavigationMenuItem[]>(() => [
   { label: 'Overview', icon: 'i-lucide-house', to: '/' },
+  { label: 'Files', icon: 'i-lucide-folder', to: '/files' },
   { label: 'Sign in a device', icon: 'i-lucide-tablet', to: '/link' },
   ...(isAdmin.value ? [{ label: 'Users', icon: 'i-lucide-users', to: '/users' }] : [])
 ])

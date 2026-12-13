@@ -93,6 +93,15 @@ impl Device {
         fs::read_to_string(self.root.join(path)).ok()
     }
 
+    fn take(&mut self, event: Event) {
+        match event {
+            Event::Status(s) => self.status = Some(s),
+            Event::Changed(paths) => self.changed.extend(paths),
+            Event::Message { body, .. } => self.messages.push(body),
+            Event::SignedOut => self.signed_out = true,
+        }
+    }
+
     /// Take events until `until` holds (10 s at most).
     async fn wait(&mut self, what: &str, until: impl Fn(&Device) -> bool) {
         let end = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -100,21 +109,40 @@ impl Device {
             let Ok(event) = tokio::time::timeout_at(end, self.sync.event()).await else {
                 panic!("timed out waiting for {what}; last status {:?}", self.status);
             };
-            match event {
-                Some(Event::Status(s)) => self.status = Some(s),
-                Some(Event::Changed(paths)) => self.changed.extend(paths),
-                Some(Event::Message { body, .. }) => self.messages.push(body),
-                Some(Event::SignedOut) => self.signed_out = true,
-                None => panic!("sync stopped waiting for {what}"),
-            }
+            let Some(event) = event else {
+                panic!("sync stopped waiting for {what}");
+            };
+            self.take(event);
         }
     }
 
+    /// A whole pass after now: events already queued are from earlier ones.
     async fn synced(&mut self) {
+        while let Some(event) = self.sync.try_event() {
+            self.take(event);
+        }
         self.status = None;
         self.sync.poke();
         self.wait("a pass", |d| matches!(d.status, Some(Status::Synced { .. }))).await;
     }
+}
+
+/// Wait (10 s at most) until the server holds `text` at `path`: a device's
+/// `Synced` may be from a pass that started before its last write.
+async fn on_server(db: &PgPool, path: &str, text: &str) {
+    let want = Sha256::digest(text.as_bytes()).to_vec();
+    for _ in 0..200 {
+        let hash: Option<Option<Vec<u8>>> = sqlx::query_scalar("select hash from sync_entries where path = $1 and not deleted")
+            .bind(path)
+            .fetch_optional(db)
+            .await
+            .unwrap();
+        if hash.flatten().as_deref() == Some(&want[..]) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{path} never reached the server as {text:?}");
 }
 
 #[sqlx::test(migrator = "nib_server::MIGRATOR")]
@@ -148,7 +176,7 @@ async fn libraries_stay_in_step(db: PgPool) {
     // Both edit while B is away: B's edit is kept as a copy, A's wins the name.
     drop(b);
     a.write("Work/Notes.ink", "third from A");
-    a.synced().await;
+    on_server(&db, "Work/Notes.ink", "third from A").await;
     fs::write(rb.join("Work/Notes.ink"), "third from B!").unwrap();
     let mut b = Device::start(&api, &tokens[1], &rb, "Desk");
     let copy = "Work/Notes (Desk copy).ink";
@@ -159,7 +187,7 @@ async fn libraries_stay_in_step(db: PgPool) {
     // The same for a document's notes: the copy comes with its document.
     drop(b);
     a.write("manual.pdf.nib", "notes from A");
-    a.synced().await;
+    on_server(&db, "manual.pdf.nib", "notes from A").await;
     fs::write(rb.join("manual.pdf.nib"), "notes from B, longer").unwrap();
     let mut b = Device::start(&api, &tokens[1], &rb, "Desk");
     b.wait("B to settle the notes", |d| d.read("manual.pdf.nib").as_deref() == Some("notes from A")).await;
@@ -176,10 +204,11 @@ async fn libraries_stay_in_step(db: PgPool) {
     b.wait("open.ink to reach B", |d| d.read("open.ink").is_some()).await;
     b.held.lock().unwrap().insert("open.ink".into());
     a.write("open.ink", "v2 from A");
-    a.synced().await;
+    on_server(&db, "open.ink", "v2 from A").await;
     b.synced().await;
     assert_eq!(b.read("open.ink").as_deref(), Some("v1"), "held");
     b.held.lock().unwrap().clear();
+    b.sync.poke(); // as the tablet does when an app lets go
     b.wait("open.ink once let go", |d| d.read("open.ink").as_deref() == Some("v2 from A")).await;
 
     // Messages between devices.

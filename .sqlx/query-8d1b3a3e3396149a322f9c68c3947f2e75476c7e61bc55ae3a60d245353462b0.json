@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select b.data from sync_entries e join sync_blobs b on b.user_id = e.user_id and b.hash = e.hash\n         where e.user_id = $1 and e.path = $2 and not e.deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "data",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "sync_blobs",
+            "name": "data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8d1b3a3e3396149a322f9c68c3947f2e75476c7e61bc55ae3a60d245353462b0"
+}

@@ -40,10 +40,11 @@ export default defineNuxtConfig({
   compatibilityDate: '2026-06-30',
 
   // In development this server stands in for the ingress: /api/** goes to
-  // nib-server, so the browser only ever talks to this origin.
+  // nib-server, so the browser only ever talks to this origin. `ws`: the
+  // live connection (/api/live) is a WebSocket.
   nitro: {
     devProxy: {
-      '/api': { target: `${devApi}/api`, changeOrigin: true }
+      '/api': { target: `${devApi}/api`, changeOrigin: true, ws: true }
     }
   },
 

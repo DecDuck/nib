@@ -244,14 +244,22 @@ async fn run(cfg: Config, mut commands: mpsc::UnboundedReceiver<Command>, events
         };
         backoff = Duration::from_secs(1);
         let mut silence = Duration::from_secs(90);
+        // This connection's device id: its own changes need no pass.
+        let mut me = None;
         loop {
             tokio::select! {
                 msg = tokio::time::timeout(silence, live.recv()) => match msg {
-                    Ok(Ok(Some(FromServer::Hello { ping, .. }))) => {
+                    Ok(Ok(Some(FromServer::Hello { ping, device, .. }))) => {
                         silence = Duration::from_secs(ping.max(5) * 3);
+                        me = Some(device);
                         let _ = trigger.send(Trigger::Remote);
                     }
-                    Ok(Ok(Some(FromServer::Sync { .. } | FromServer::Resync))) => {
+                    Ok(Ok(Some(FromServer::Sync { device, .. }))) => {
+                        if device.is_none() || device != me {
+                            let _ = trigger.send(Trigger::Remote);
+                        }
+                    }
+                    Ok(Ok(Some(FromServer::Resync))) => {
                         let _ = trigger.send(Trigger::Remote);
                     }
                     Ok(Ok(Some(FromServer::Message { from, body, .. }))) => {
