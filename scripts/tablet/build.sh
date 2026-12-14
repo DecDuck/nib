@@ -12,9 +12,11 @@
 #   CARGO_TARGET_DIR  optional; keep it on a Linux filesystem under WSL.
 #   NIB_VENDOR  optional dir from `cargo vendor --versioned-dirs`: build from it,
 #               offline (for a WSL that can't reach crates.io; vendor on Windows).
+#   NIB_BUILD   the build's name, shown in Settings > About and used to tell
+#               builds apart for updates; default: commit (-dirty) and UTC time.
 # Output: $DIST (default target/tablet-dist) with nib-tablet, libquill.so, run-nib.sh,
-# and the same as one bundle for nib-server's install links (NIB_TABLET_BUNDLE):
-# $CARGO_TARGET_DIR/nib-tablet-bundle.tar.gz
+# boot.sh, nib.service and xochitl-nib.conf (starting nib at boot), version, and the same as one bundle for nib-server (NIB_TABLET_BUNDLE, or
+# publish.sh to a running dev server): $CARGO_TARGET_DIR/nib-tablet-bundle.tar.gz
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -73,8 +75,15 @@ exec $CC_LINK "\$@" -Wl,-rpath-link,$RMPP_LIBS
 EOF
 chmod +x "$WRAP"
 
-echo "==> nib-tablet (release, $TARGET)"
 cd "$ROOT"
+if [ -z "${NIB_BUILD:-}" ]; then
+    NIB_BUILD="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    git diff --quiet HEAD 2>/dev/null || NIB_BUILD="$NIB_BUILD-dirty"
+    NIB_BUILD="$NIB_BUILD $(date -u '+%Y-%m-%d %H:%M')"
+fi
+# Read by nib-tablet at compile time (update.rs): the binary knows its build.
+export NIB_BUILD
+echo "==> nib-tablet $NIB_BUILD (release, $TARGET)"
 VENDORED=()
 if [ -n "${NIB_VENDOR:-}" ]; then
     VENDORED=(--offline --config 'source.crates-io.replace-with="vendored"' --config "source.vendored.directory=\"$NIB_VENDOR\"")
@@ -91,8 +100,9 @@ BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu="--sysroot=${CROSS_SYSROOT:-/
     cargo build -p nib-tablet --release --no-default-features --features device,reader --target $TARGET "${VENDORED[@]}"
 
 cp "$CARGO_TARGET_DIR/$TARGET/release/nib-tablet" "$WORK/quill-build/libquill.so" "$DIST/"
-cp "$ROOT/scripts/tablet/run-nib.sh" "$DIST/"
+cp "$ROOT/scripts/tablet/run-nib.sh" "$ROOT/scripts/tablet/boot.sh" "$ROOT/scripts/tablet/nib.service" "$ROOT/scripts/tablet/xochitl-nib.conf" "$DIST/"
+echo "$NIB_BUILD" > "$DIST/version"
 ls -la "$DIST"
 BUNDLE=$CARGO_TARGET_DIR/nib-tablet-bundle.tar.gz
-tar -czf "$BUNDLE" -C "$DIST" nib-tablet libquill.so run-nib.sh
+tar -czf "$BUNDLE" -C "$DIST" nib-tablet libquill.so run-nib.sh boot.sh nib.service xochitl-nib.conf version
 echo "==> $BUNDLE ($(du -h "$BUNDLE" | cut -f1)): NIB_TABLET_BUNDLE for nib-server"

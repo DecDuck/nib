@@ -15,6 +15,7 @@ export type AiModels = Schemas['AiModels']
 export type SyncEntry = Schemas['SyncEntry']
 export type FileList = Schemas['FileList']
 export type FilesChanged = Schemas['FilesChanged']
+export type FileView = Schemas['FileView']
 
 /**
  * `$fetch` for nib-server, signed in by the session cookie. In the browser it

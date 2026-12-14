@@ -219,6 +219,9 @@ pub struct Drawing {
     /// `None` = an endless canvas that pans in every direction.
     page_height: Option<f32>,
     pen_enabled: bool,
+    /// The app whose ink this is (`AppDef.id`): apps share the one ink layer,
+    /// so each saves and keeps only ink it loaded itself.
+    owner: &'static str,
 }
 
 fn wet_style_from_env() -> WetStyle {
@@ -254,7 +257,18 @@ impl Drawing {
             scroll: (0.0, 0.0),
             page_height: None,
             pen_enabled: true,
+            owner: "",
         }
+    }
+
+    /// The app whose ink is loaded ("" for none yet).
+    pub fn owner(&self) -> &'static str {
+        self.owner
+    }
+
+    /// Mark the ink just loaded as `app`'s.
+    pub fn set_owner(&mut self, app: &'static str) {
+        self.owner = app;
     }
 
     /// Replace the ink with a notebook's strokes (page-relative) and layers,
@@ -286,6 +300,9 @@ impl Drawing {
         self.stale = true;
         self.scroll = (0.0, 0.0);
         self.page_height = page_height;
+        // On for whoever loads it: the reader turns it off while reading, and
+        // the next app to load ink (the map) must not inherit that.
+        self.pen_enabled = true;
     }
 
     /// The ink as page-relative strokes, for saving.
@@ -303,7 +320,7 @@ impl Drawing {
     }
 
     /// Whether the pen inks. Off while a document is being read (annotating
-    /// is a mode); ink already there is still shown.
+    /// is a mode); ink already there is still shown. Loading ink turns it on.
     pub fn set_pen_enabled(&mut self, enabled: bool) {
         self.pen_enabled = enabled;
     }
@@ -929,6 +946,10 @@ mod tests {
         d.set_pen_enabled(false);
         d.pen_down((50.0, 50.0, 0.5), Tip::pen(Bgrx::new(0, 0, 0)), false, &mut px, S, &mut out);
         assert!(out.is_empty() && d.export((0.0, 0.0)).len() == 1, "the pen does nothing while off");
+        // Ink loaded next (another app's) has the pen on again.
+        d.load(&[], &[Layer::default()], 0, (10.0, 10.0), None);
+        d.pen_down((50.0, 50.0, 0.5), Tip::pen(Bgrx::new(0, 0, 0)), false, &mut px, S, &mut out);
+        assert!(!out.is_empty(), "loading ink turns the pen back on");
     }
 
     #[test]

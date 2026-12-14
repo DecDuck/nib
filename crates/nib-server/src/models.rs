@@ -194,6 +194,19 @@ pub struct InstallLink {
     pub installs_nib: bool,
 }
 
+/// The nib build tablets can install from this server (see `updates.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, OaSchema)]
+pub struct TabletUpdate {
+    /// The build's name, as nib shows it in Settings > About: a commit and
+    /// when it was built, e.g. `0e55c4a 2026-12-14 01:30`.
+    pub version: String,
+    /// SHA-256 of the bundle, in hex: what `/updates/tablet/bundle` sends.
+    pub sha256: String,
+    /// The bundle's size in bytes.
+    pub size: u64,
+    pub published_at: DateTime<Utc>,
+}
+
 /// What a synced path is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, OaSchema)]
 #[serde(rename_all = "lowercase")]
@@ -350,4 +363,152 @@ pub struct FilesChanged {
 #[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
 pub struct PathQuery {
     pub path: String,
+}
+
+/// What the web UI's viewer shows of a file (`previews.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, OaSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewKind {
+    Notebook,
+    Map,
+    Pdf,
+    Epub,
+    Image,
+}
+
+/// A file's pages, for the viewer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, OaSchema)]
+pub struct FileView {
+    pub kind: ViewKind,
+    /// A notebook is one page, as tall as what is written on it.
+    pub pages: u32,
+    /// The first page's height over its width, to make room for pages
+    /// before they arrive.
+    pub aspect: f32,
+}
+
+/// One page of a file, `width` pixels wide (rounded up to one of a few
+/// widths, so pages are drawn once for many screens).
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct PageQuery {
+    pub path: String,
+    /// From 0.
+    #[serde(default)]
+    pub page: u32,
+    #[serde(default)]
+    pub width: u32,
+}
+
+/// An Outline collection (`outline.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct OutlineCollection {
+    pub id: String,
+    pub name: String,
+    /// Its description's first line, as plain text.
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct OutlineCollections {
+    /// By name.
+    pub collections: Vec<OutlineCollection>,
+}
+
+/// A document in a collection's list.
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct OutlineEntry {
+    pub id: String,
+    pub title: String,
+    /// How deep it nests under other documents: 0 at the top.
+    pub depth: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct OutlineTree {
+    /// The collection's name.
+    pub collection: String,
+    /// In the collection's order, each followed by the documents under it.
+    pub documents: Vec<OutlineEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct OutlineSearchQuery {
+    pub query: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct OutlineHit {
+    pub id: String,
+    pub title: String,
+    /// The collection's name.
+    pub collection: String,
+    /// Text around the match, plain.
+    pub context: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct OutlineHits {
+    /// Best first.
+    pub hits: Vec<OutlineHit>,
+}
+
+/// A piece of a document: plain text, and what kind of piece it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, OaSchema)]
+pub struct OutlineBlock {
+    /// h1, h2, h3, p, item, quote, code, row (of a table, cells joined by
+    /// " · ") or rule (no text).
+    pub kind: String,
+    /// May hold line breaks.
+    pub text: String,
+    /// Items: how deep the list nests, from 0.
+    pub depth: i32,
+    /// Items: "•", "3." (ordered), or "todo" / "done" (a check box).
+    pub mark: String,
+}
+
+/// A link to another document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, OaSchema)]
+pub struct OutlineLink {
+    /// For `GET /outline/documents/{id}`.
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct OutlineDocument {
+    pub id: String,
+    pub title: String,
+    /// The collection's name.
+    pub collection: String,
+    /// When it last changed: YYYY-MM-DD.
+    pub updated: String,
+    pub blocks: Vec<OutlineBlock>,
+    /// The documents it links to, in order, each once.
+    pub links: Vec<OutlineLink>,
+}
+
+/// One stroke of the pen: its points, in the tablet's pixels.
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct HandwritingStroke {
+    pub x: Vec<f32>,
+    pub y: Vec<f32>,
+    /// When each point was made, in milliseconds since 1970 (or empty).
+    #[serde(default)]
+    pub t: Vec<i64>,
+}
+
+/// Handwriting to read (`handwriting.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct HandwritingRequest {
+    pub strokes: Vec<HandwritingStroke>,
+    /// The tablet's pixels to the inch.
+    pub dpi: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, OaSchema)]
+pub struct HandwritingText {
+    /// What was written, on one line.
+    pub text: String,
+    /// What read it: `myscript`, or the model's id.
+    pub engine: String,
 }

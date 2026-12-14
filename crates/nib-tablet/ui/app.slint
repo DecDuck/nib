@@ -14,7 +14,8 @@ import "fonts/Inter-ExtraBold.ttf";
 import { Theme, Palette, Entry, FileEntry, FileType, MenuItem, Page, WifiNet } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Logo } from "brand.slint";
-import { Shell, Net, Account } from "data.slint";
+import { Shell, Net, Account, PowerUi, Update, PasscodeUi, LockUi, StorageUi, StorageRow } from "data.slint";
+import { PasscodeChange, UnlockPage, UnlockWindow } from "passcode.slint";
 import { TextButton } from "widgets.slint";
 import { StatusBar } from "statusbar.slint";
 import { QuickPanel } from "quick.slint";
@@ -23,11 +24,13 @@ import { HomePage } from "home.slint";
 import { FilesPage } from "files.slint";
 import { SettingsPage } from "settings.slint";
 import { NotebookApp, NotebookOverlays, NotebookUi, LayerRow, HandRow } from "apps/notebook/notebook.slint";
+import { OutlineApp, OutlineUi, OutlineRow, OutlineBlockRow } from "apps/outline/outline.slint";
+import { MapApp, MapUi, BrushRow } from "apps/map/map.slint";
 import { WifiJoin } from "wifi.slint";
 import { AccountServer } from "account.slint";
 import { Dropdown, NameDialog, MovePicker, ConfirmDialog } from "manage.slint";
 
-export { Palette, Shell, Net, Account, Page, Entry, FileEntry, FileType, MenuItem, WifiNet, LayerRow, HandRow, NotebookUi }
+export { Palette, Shell, Net, Account, PowerUi, Update, PasscodeUi, LockUi, StorageUi, StorageRow, UnlockWindow, Page, Entry, FileEntry, FileType, MenuItem, WifiNet, LayerRow, HandRow, NotebookUi, OutlineUi, OutlineRow, OutlineBlockRow, MapUi, BrushRow }
 
 component PlaceholderPage inherits Rectangle {
     in property <string> title;
@@ -61,6 +64,8 @@ export component AppWindow inherits Window {
     in property <bool> battery-plugged: false;
     in property <int> light-percent: 0;
     in property <bool> sleeping: false;
+    // The battery ran down and the tablet is turning off (src/event_loop.rs).
+    in property <bool> battery-empty: false;
     callback light-step(int);
     callback light-set(int);
     callback sleep-now();
@@ -80,20 +85,33 @@ export component AppWindow inherits Window {
     in-out property <string> app;
 
     // Ink area in logical pixels, and whether the pen may ink it now: the
-    // notebook's canvas (the one app with ink so far).
-    out property <length> canvas-x: notebook.canvas-x;
-    out property <length> canvas-y: notebook.canvas-y;
-    out property <length> canvas-width: notebook.canvas-width;
-    out property <length> canvas-height: notebook.canvas-height;
-    out property <bool> canvas-live: root.page == Page.app && root.app == "notebook" && !root.sidebar-open && !root.quick-open && !root.sleeping && !NotebookUi.picker-open && !Net.join-open && !notebook.overlay-open;
-    out property <length> ink-hole-x: notebook.ink-hole-x;
-    out property <length> ink-hole-y: notebook.ink-hole-y;
-    out property <length> ink-hole-width: notebook.ink-hole-width;
-    out property <length> ink-hole-height: notebook.ink-hole-height;
-    out property <length> flyout-hole-x: notebook.flyout-hole-x;
-    out property <length> flyout-hole-y: notebook.flyout-hole-y;
-    out property <length> flyout-hole-width: notebook.flyout-hole-width;
-    out property <length> flyout-hole-height: notebook.flyout-hole-height;
+    // canvas of the app with ink that shows (the notebook, or a map).
+    property <bool> map-shown: root.app == "map";
+    out property <length> canvas-x: root.map-shown ? map.canvas-x : notebook.canvas-x;
+    out property <length> canvas-y: root.map-shown ? map.canvas-y : notebook.canvas-y;
+    out property <length> canvas-width: root.map-shown ? map.canvas-width : notebook.canvas-width;
+    out property <length> canvas-height: root.map-shown ? map.canvas-height : notebook.canvas-height;
+    property <bool> app-clear: root.page == Page.app && !root.sidebar-open && !root.quick-open && !root.sleeping && !LockUi.locked && PasscodeUi.step == "" && !root.battery-empty && !NotebookUi.picker-open && !Net.join-open;
+    out property <bool> canvas-live: root.app-clear && ((root.app == "notebook" && !notebook.overlay-open) || (root.map-shown && !map.overlay-open));
+    // Where the Outline app's field takes handwriting.
+    out property <length> outline-write-x: outline.write-x;
+    out property <length> outline-write-y: outline.write-y;
+    out property <length> outline-write-width: outline.write-width;
+    out property <length> outline-write-height: outline.write-height;
+    out property <length> ink-hole-x: root.map-shown ? map.ink-hole-x : notebook.ink-hole-x;
+    out property <length> ink-hole-y: root.map-shown ? map.ink-hole-y : notebook.ink-hole-y;
+    out property <length> ink-hole-width: root.map-shown ? map.ink-hole-width : notebook.ink-hole-width;
+    out property <length> ink-hole-height: root.map-shown ? map.ink-hole-height : notebook.ink-hole-height;
+    out property <length> flyout-hole-x: root.map-shown ? map.flyout-hole-x : notebook.flyout-hole-x;
+    out property <length> flyout-hole-y: root.map-shown ? map.flyout-hole-y : notebook.flyout-hole-y;
+    out property <length> flyout-hole-width: root.map-shown ? map.flyout-hole-width : notebook.flyout-hole-width;
+    out property <length> flyout-hole-height: root.map-shown ? map.flyout-hole-height : notebook.flyout-hole-height;
+    // Where the shown passcode dots are (the lock after sleep, or changing
+    // the passcode): changes inside go out with the fast waveform.
+    out property <length> fast-x: LockUi.locked ? lock-page.fast-x : PasscodeUi.step != "" ? passcode-change.fast-x : 0;
+    out property <length> fast-y: LockUi.locked ? lock-page.fast-y : PasscodeUi.step != "" ? passcode-change.fast-y : 0;
+    out property <length> fast-width: LockUi.locked ? lock-page.fast-width : PasscodeUi.step != "" ? passcode-change.fast-width : 0;
+    out property <length> fast-height: LockUi.locked ? lock-page.fast-height : PasscodeUi.step != "" ? passcode-change.fast-height : 0;
 
     /// The placeholder page, for apps not written yet.
     in-out property <string> app-title;
@@ -225,6 +243,7 @@ export component AppWindow inherits Window {
                 backend: root.backend;
                 light-step(d) => { root.light-step(d); }
                 light-set(v) => { root.light-set(v); }
+                empty-trash => { root.confirm = "empty"; }
             }
         }
     }
@@ -245,13 +264,28 @@ export component AppWindow inherits Window {
         visible: root.page == Page.app && root.app == "notebook";
         exit => { root.page = Page.home; }
     }
+    outline := OutlineApp {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        visible: root.page == Page.app && root.app == "outline";
+    }
+    map := MapApp {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        visible: root.page == Page.app && root.app == "map";
+        exit => { root.page = Page.home; }
+    }
 
     if root.quick-open: TouchArea {
         clicked => { root.quick-open = false; }
     }
     if root.quick-open: QuickPanel {
-        x: parent.width - self.width - 12px;
-        y: root.fullscreen ? 12px : Theme.status-height + 6px;
+        x: parent.width - self.width - Theme.gap;
+        y: root.fullscreen ? Theme.gap : Theme.status-height + 8px;
         battery-percent: root.battery-percent;
         battery-charging: root.battery-charging;
         battery-plugged: root.battery-plugged;
@@ -323,16 +357,16 @@ export component AppWindow inherits Window {
     }
     if Shell.name-mode != "": TouchArea { }
     if Shell.name-mode != "": NameDialog {
-        x: 12px;
-        y: Theme.status-height + 12px;
-        available-width: parent.width - 24px - Theme.shadow;
+        x: Theme.gap;
+        y: Theme.status-height + Theme.gap;
+        available-width: parent.width - 2 * Theme.gap;
     }
     if Shell.move-open: TouchArea { }
     if Shell.move-open: MovePicker {
-        x: 12px;
-        y: Theme.status-height + 12px;
-        available-width: parent.width - 24px - Theme.shadow;
-        available-height: parent.height - Theme.status-height - 24px - Theme.shadow;
+        x: Theme.gap;
+        y: Theme.status-height + Theme.gap;
+        available-width: parent.width - 2 * Theme.gap;
+        available-height: parent.height - Theme.status-height - 2 * Theme.gap;
     }
     if root.confirm != "": TouchArea {
         clicked => { root.confirm = ""; }
@@ -348,6 +382,8 @@ export component AppWindow inherits Window {
         confirm => {
             if root.confirm == "empty" {
                 Shell.empty-trash();
+                // Settings > Storage may be showing the Trash's size.
+                StorageUi.check();
             } else {
                 Shell.delete-selected();
             }
@@ -359,22 +395,41 @@ export component AppWindow inherits Window {
     // Wi-Fi password: near the top, so the keyboard fits below the field.
     if Net.join-open: TouchArea { }
     if Net.join-open: WifiJoin {
-        x: 12px;
-        y: root.fullscreen ? 12px : Theme.status-height + 12px;
-        available-width: parent.width - 24px - Theme.shadow;
+        x: Theme.gap;
+        y: root.fullscreen ? Theme.gap : Theme.status-height + Theme.gap;
+        available-width: parent.width - 2 * Theme.gap;
     }
 
     // Server address: placed like the Wi-Fi dialog, for the same reason.
     if Account.edit-open: TouchArea { }
     if Account.edit-open: AccountServer {
-        x: 12px;
-        y: root.fullscreen ? 12px : Theme.status-height + 12px;
-        available-width: parent.width - 24px - Theme.shadow;
+        x: Theme.gap;
+        y: root.fullscreen ? Theme.gap : Theme.status-height + Theme.gap;
+        available-width: parent.width - 2 * Theme.gap;
+    }
+
+    // Changing the passcode (Settings > Passcode): the passcode screen, full
+    // screen. Hidden rather than removed while closed: its dots' place is
+    // read below.
+    passcode-change := PasscodeChange { visible: PasscodeUi.step != ""; }
+
+    // Woken from sleep: the passcode again, over everything but the sleep
+    // screen (it is set before that goes, so nothing under it shows).
+    lock-page := UnlockPage {
+        visible: LockUi.locked;
+        length: LockUi.length;
+        typed: LockUi.typed;
+        state: LockUi.state;
+        message: LockUi.message;
+        digit(d) => { LockUi.digit(d); }
+        back => { LockUi.back(); }
+        done => { LockUi.done(); }
     }
 
     // Sleep screen: drawn with a full refresh before suspend, stays on the
-    // glass while the device sleeps (e-paper needs no power to hold it).
-    if root.sleeping: Rectangle {
+    // glass while the device sleeps (e-paper needs no power to hold it). The
+    // same with the power off, when the battery ran down.
+    if root.sleeping || root.battery-empty: Rectangle {
         background: Theme.paper;
         TouchArea { }
         VerticalLayout {
@@ -383,12 +438,12 @@ export component AppWindow inherits Window {
             HorizontalLayout { alignment: center; Logo { size: 160px; } }
             Text { text: "nib"; font-size: 96px; font-weight: 800; horizontal-alignment: center; }
             Text {
-                text: "Sleeping. Press power to wake.";
+                text: root.battery-empty ? "The battery is empty." : "Sleeping. Press power to wake.";
                 font-size: Theme.font-large;
                 horizontal-alignment: center;
             }
             Text {
-                text: "Battery " + root.battery-percent + "%";
+                text: root.battery-empty ? "Charge it, then press power to turn it on." : "Battery " + root.battery-percent + "%";
                 font-size: Theme.font-body;
                 color: Theme.muted;
                 horizontal-alignment: center;

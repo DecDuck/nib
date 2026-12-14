@@ -409,6 +409,128 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/files/view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description How many pages a file has, for the viewer. 404 for a file it can't show. */
+        get: operations["file_view"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/updates/tablet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The build tablets can install. 404 when the server has none. */
+        get: operations["tablet_update"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/handwriting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * @description The text written by hand in `strokes` (tablet pixels, `dpi` to the
+         *     inch): by MyScript if it is set up, else (or if it fails) by a model.
+         */
+        post: operations["read_handwriting"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outline/collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Outline's collections. */
+        get: operations["outline_collections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outline/collections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A collection's documents, in order, as they nest. */
+        get: operations["outline_collection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outline/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Search Outline. */
+        get: operations["outline_search"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outline/documents/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A document, as blocks of text. */
+        get: operations["outline_document"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -487,8 +609,29 @@ export interface components {
             entries: components["schemas"]["SyncEntry"][];
             rev: number;
         };
+        /** @description A file's pages, for the viewer. */
+        FileView: {
+            kind: components["schemas"]["ViewKind"];
+            pages: number;
+            aspect: number;
+        };
         FilesChanged: {
             changed: number;
+        };
+        /** @description Handwriting to read (`handwriting.rs`). */
+        HandwritingRequest: {
+            strokes: components["schemas"]["HandwritingStroke"][];
+            dpi: number;
+        };
+        /** @description One stroke of the pen: its points, in the tablet's pixels. */
+        HandwritingStroke: {
+            x: number[];
+            y: number[];
+            t: number[];
+        };
+        HandwritingText: {
+            text: string;
+            engine: string;
         };
         HealthResponse: {
             status: string;
@@ -532,6 +675,66 @@ export interface components {
         };
         NewFolderRequest: {
             path: string;
+        };
+        /** @description A piece of a document: plain text, and what kind of piece it is. */
+        OutlineBlock: {
+            kind: string;
+            text: string;
+            depth: number;
+            mark: string;
+        };
+        /** @description An Outline collection (`outline.rs`). */
+        OutlineCollection: {
+            id: string;
+            name: string;
+            description: string;
+        };
+        OutlineCollections: {
+            collections: components["schemas"]["OutlineCollection"][];
+        };
+        OutlineDocument: {
+            id: string;
+            title: string;
+            collection: string;
+            updated: string;
+            blocks: components["schemas"]["OutlineBlock"][];
+            links: components["schemas"]["OutlineLink"][];
+        };
+        /** @description A document in a collection's list. */
+        OutlineEntry: {
+            id: string;
+            title: string;
+            depth: number;
+        };
+        OutlineHit: {
+            id: string;
+            title: string;
+            collection: string;
+            context: string;
+        };
+        OutlineHits: {
+            hits: components["schemas"]["OutlineHit"][];
+        };
+        /** @description A link to another document. */
+        OutlineLink: {
+            id: string;
+            title: string;
+        };
+        OutlineSearchQuery: {
+            query: string;
+        };
+        OutlineTree: {
+            collection: string;
+            documents: components["schemas"]["OutlineEntry"][];
+        };
+        /**
+         * @description One page of a file, `width` pixels wide (rounded up to one of a few
+         *     widths, so pages are drawn once for many screens).
+         */
+        PageQuery: {
+            path: string;
+            page: number;
+            width: number;
         };
         PasswordChanged: {
             sessions_ended: number;
@@ -601,6 +804,14 @@ export interface components {
         };
         /** @enum {string} */
         SyncStatus: "applied" | "conflict" | "missing" | "refused";
+        /** @description The nib build tablets can install from this server (see `updates.rs`). */
+        TabletUpdate: {
+            version: string;
+            sha256: string;
+            size: number;
+            /** Format: date-time */
+            published_at: string;
+        };
         User: {
             /** Format: uuid */
             id: string;
@@ -610,6 +821,8 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
+        /** @enum {string} */
+        ViewKind: "notebook" | "map" | "pdf" | "epub" | "image";
     };
     responses: never;
     parameters: never;
@@ -1159,6 +1372,158 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FilesChanged"];
+                };
+            };
+        };
+    };
+    file_view: {
+        parameters: {
+            query?: {
+                path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileView"];
+                };
+            };
+        };
+    };
+    tablet_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TabletUpdate"];
+                };
+            };
+        };
+    };
+    read_handwriting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandwritingRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandwritingText"];
+                };
+            };
+        };
+    };
+    outline_collections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineCollections"];
+                };
+            };
+        };
+    };
+    outline_collection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineTree"];
+                };
+            };
+        };
+    };
+    outline_search: {
+        parameters: {
+            query?: {
+                query?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineHits"];
+                };
+            };
+        };
+    };
+    outline_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutlineDocument"];
                 };
             };
         };

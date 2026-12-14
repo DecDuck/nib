@@ -6,13 +6,13 @@
 // (go to page), Aa (font size, reflowable books only) and the sliders
 // (display options). The pen starts annotating, which brings the tool strip;
 // the strip's tick ends it.
-import { Theme } from "../../theme.slint";
+import { Theme, Compact } from "../../theme.slint";
 import { Icon } from "../../icons.slint";
 import { Card, IconButton, NumberPad, TextButton, TextField, Toggle } from "../../widgets.slint";
 
 /// The bars are one control high, plus the rule on their inner edge.
 export global ReaderChrome {
-    out property <length> bar: Theme.control + Theme.stroke;
+    out property <length> bar: Compact.control + Theme.stroke;
 }
 
 /// The top bar: Home and the title.
@@ -23,11 +23,11 @@ export component ReaderTop inherits Rectangle {
     background: Theme.paper;
     TouchArea { }
     HorizontalLayout {
-        height: Theme.control;
+        height: Compact.control;
         y: 0;
-        padding-right: Theme.pad;
+        padding-right: Compact.pad;
         spacing: 4px;
-        IconButton { icon: "home"; clicked => { root.home(); } }
+        IconButton { width: Compact.control; height: Compact.control; icon: "home"; clicked => { root.home(); } }
         Text {
             text: root.title;
             font-size: Theme.font-body;
@@ -51,18 +51,18 @@ export component ReaderBottom inherits Rectangle {
     callback annotate();
     height: ReaderChrome.bar;
     background: Theme.paper;
-    out property <length> page-x: Theme.control;
+    out property <length> page-x: Compact.control;
     out property <length> page-w: 130px;
-    out property <length> font-x: self.width - 3 * Theme.control;
+    out property <length> font-x: self.width - 3 * Compact.control;
     TouchArea { }
     Rectangle { y: 0; height: Theme.stroke; background: Theme.ink; }
 
-    IconButton { x: 0; y: Theme.stroke; icon: "chevron-left"; clicked => { root.turn(-1); } }
+    IconButton { width: Compact.control; height: Compact.control; x: 0; y: Theme.stroke; icon: "chevron-left"; clicked => { root.turn(-1); } }
     Rectangle {
         x: root.page-x;
         y: Theme.stroke;
         width: root.page-w;
-        height: Theme.control;
+        height: Compact.control;
         Text {
             text: (root.page + 1) + " / " + root.pages;
             font-size: Theme.font-body;
@@ -70,24 +70,24 @@ export component ReaderBottom inherits Rectangle {
         }
         TouchArea { clicked => { root.drop = root.drop == "goto" ? "" : "goto"; } }
     }
-    IconButton { x: root.page-x + root.page-w; y: Theme.stroke; icon: "chevron-right"; clicked => { root.turn(1); } }
+    IconButton { width: Compact.control; height: Compact.control; x: root.page-x + root.page-w; y: Theme.stroke; icon: "chevron-right"; clicked => { root.turn(1); } }
 
     if root.reflowable: Rectangle {
         x: root.font-x;
         y: Theme.stroke;
-        width: Theme.control;
-        height: Theme.control;
+        width: Compact.control;
+        height: Compact.control;
         Text { text: "Aa"; font-size: Theme.font-large; font-weight: 700; }
         TouchArea { clicked => { root.drop = root.drop == "font" ? "" : "font"; } }
     }
-    IconButton {
-        x: root.width - 2 * Theme.control;
+    IconButton { width: Compact.control; height: Compact.control;
+        x: root.width - 2 * Compact.control;
         y: Theme.stroke;
         icon: "pen";
         clicked => { root.annotate(); }
     }
-    IconButton {
-        x: root.width - Theme.control;
+    IconButton { width: Compact.control; height: Compact.control;
+        x: root.width - Compact.control;
         y: Theme.stroke;
         icon: "sliders";
         clicked => { root.drop = root.drop == "options" ? "" : "options"; }
@@ -103,8 +103,8 @@ export component GoToDrop inherits Card {
     height: body.preferred-height;
 
     body := VerticalLayout {
-        padding: Theme.gap;
-        spacing: Theme.gap;
+        padding: Compact.gap;
+        spacing: Compact.gap;
         TextField {
             text: root.value == 0 ? "" : root.value;
             placeholder: "Page, 1 to " + root.pages;
@@ -121,11 +121,11 @@ export component GoToDrop inherits Card {
 export component FontDrop inherits Card {
     in property <int> font-size;
     callback step(int);
-    width: 2 * Theme.control + 80px + 2 * 6px;
-    height: Theme.control + 2 * 6px;
+    width: 2 * Compact.control + 80px + 2 * 6px;
+    height: Compact.control + 2 * 6px;
     HorizontalLayout {
         padding: 6px;
-        IconButton { icon: "minus"; clicked => { root.step(-1); } }
+        IconButton { width: Compact.control; height: Compact.control; icon: "minus"; clicked => { root.step(-1); } }
         Text {
             width: 80px;
             text: root.font-size + " pt";
@@ -134,7 +134,7 @@ export component FontDrop inherits Card {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        IconButton { icon: "plus"; clicked => { root.step(1); } }
+        IconButton { width: Compact.control; height: Compact.control; icon: "plus"; clicked => { root.step(1); } }
     }
 }
 
@@ -142,14 +142,15 @@ export component FontDrop inherits Card {
 export component OptionsDrop inherits Card {
     in-out property <bool> progress;
     callback progress-changed(bool);
-    width: 300px;
-    height: Theme.row-detail + 2 * 6px;
+    width: 340px;
+    height: Compact.row-detail + 2 * 6px;
     HorizontalLayout {
-        padding-left: Theme.pad;
-        padding-right: Theme.gap;
-        spacing: Theme.gap;
+        padding-left: Compact.pad;
+        padding-right: Compact.pad;
+        spacing: Compact.pad;
         VerticalLayout {
             alignment: center;
+            horizontal-stretch: 1;
             Text { text: "Progress line"; font-size: Theme.font-body; }
             Text { text: "How far through, at the bottom"; font-size: Theme.font-small; color: Theme.muted; }
         }
@@ -172,8 +173,8 @@ export component FontWarning inherits Card {
     height: body.preferred-height;
 
     body := VerticalLayout {
-        padding: Theme.pad;
-        spacing: Theme.gap;
+        padding: Compact.pad;
+        spacing: Compact.gap;
         Text { text: "Change the font size?"; font-size: Theme.font-large; font-weight: 800; }
         Text {
             text: "This book has notes. A new font size moves the page breaks, so notes may no longer line up with the text they were written on.";
@@ -182,7 +183,7 @@ export component FontWarning inherits Card {
         }
         HorizontalLayout {
             alignment: end;
-            spacing: Theme.gap;
+            spacing: Compact.gap;
             TextButton { text: "Cancel"; clicked => { root.cancel(); } }
             TextButton { text: "Change"; clicked => { root.change(); } }
         }

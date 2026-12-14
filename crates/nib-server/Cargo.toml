@@ -5,15 +5,26 @@ edition.workspace = true
 license.workspace = true
 default-run = "nib-server"
 
+[features]
+# PDF and EPUB previews (previews.rs) through MuPDF, which is AGPL-3.0: a
+# server built with it must offer its source to the people using it. Builds
+# MuPDF from source (a C compiler and libclang; on Windows scripts/win-cargo.cmd).
+documents = ["nib-render/documents"]
+
 [dependencies]
 argon2.workspace = true
 # `ws`: the live connection (live.rs).
 axum = { workspace = true, features = ["ws"] }
 base64.workspace = true
 chrono.workspace = true
+flate2.workspace = true
 futures.workspace = true
 getrandom.workspace = true
+# Draws previews of files (previews.rs): the tablet's own drawing code.
+nib-render.workspace = true
 oasgen.workspace = true
+# Outline's documents, read into blocks for the tablet (outline.rs).
+pulldown-cmark = { version = "0.13", default-features = false }
 # Calls to language model APIs (ai.rs), over rustls with ring and the Mozilla
 # roots, as sqlx's TLS already is.
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
@@ -23,5 +34,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+tar.workspace = true
 tokio.workspace = true
 uuid.workspace = true

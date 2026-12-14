@@ -124,3 +124,148 @@ async fn the_web_manages_the_library(db: PgPool) {
     until(&mut tablet, "the delete", &|| !root.join("Archive").exists()).await;
     let _ = fs::remove_dir_all(root);
 }
+
+#[sqlx::test(migrator = "nib_server::MIGRATOR")]
+async fn previews_are_drawn_and_named_by_their_contents(db: PgPool) {
+    use nib_render::ink::{Pt, StrokeData};
+    use nib_render::notebook::{Notebook, Template, encode};
+    use nib_render::pixel::Bgrx;
+    use reqwest::header::{ETAG, IF_NONE_MATCH};
+
+    let api = serve(db.clone()).await;
+    users::create(&db, "ada@example.com", "Ada", "correct horse", Role::User).await.unwrap();
+    let login = LoginRequest { email: "ada@example.com".into(), password: "correct horse".into(), label: None };
+    let token = Client::new(&api).unwrap().login().body(login).send().await.unwrap().into_inner().token;
+    let web = http(&token);
+    let upload = |path: &str, body: Vec<u8>| web.put(format!("{api}/files/upload")).query(&[("path", path)]).body(body).send();
+    let preview = |path: &str| web.get(format!("{api}/files/preview")).query(&[("path", path)]);
+
+    let red = Bgrx::new(200, 0, 0);
+    let pts = (0..=16).map(|i| Pt { x: i as f32 * 100.0, y: 1080.0, r: 20.0 }).collect();
+    let stroke = StrokeData { color: red, pts, layer: 0, highlight: false, halo: false };
+    upload("Notes.ink", encode(&Notebook::new(Template::Ruled, vec![stroke]))).await.unwrap();
+    let first = preview("Notes.ink").send().await.unwrap();
+    assert_eq!(first.status(), 200);
+    assert_eq!(first.headers()["content-type"], "image/png");
+    let etag = first.headers()[ETAG].clone();
+    let png = first.bytes().await.unwrap();
+    assert!(png.starts_with(b"\x89PNG"), "a PNG");
+
+    // Asked again with its ETag: not drawn or sent again.
+    let again = preview("Notes.ink").header(IF_NONE_MATCH, etag.clone()).send().await.unwrap();
+    assert_eq!(again.status(), 304);
+    // Changed (on a tablet, say): a new name.
+    let moved = Client::new_with_client(&api, web.clone());
+    moved.move_file().body(MoveRequest { from: "Notes.ink".into(), to: "Old.ink".into() }).send().await.unwrap();
+    upload("Notes.ink", encode(&Notebook::default())).await.unwrap();
+    let changed = preview("Notes.ink").header(IF_NONE_MATCH, etag.clone()).send().await.unwrap();
+    assert_eq!(changed.status(), 200);
+    assert_ne!(changed.headers()[ETAG], etag);
+    // The moved file is the same contents: the same preview.
+    assert_eq!(preview("Old.ink").header(IF_NONE_MATCH, etag).send().await.unwrap().status(), 304);
+
+    // Nothing to draw: not there, not a type with previews, or broken.
+    assert_eq!(preview("Missing.ink").send().await.unwrap().status(), 404);
+    upload("readme.txt", b"hello".to_vec()).await.unwrap();
+    assert_eq!(preview("readme.txt").send().await.unwrap().status(), 404);
+    upload("Broken.ink", b"not a notebook".to_vec()).await.unwrap();
+    assert_eq!(preview("Broken.ink").send().await.unwrap().status(), 404);
+    // Signed out: no previews.
+    assert_eq!(reqwest::get(format!("{api}/files/preview?path=Old.ink")).await.unwrap().status(), 401);
+}
+
+#[sqlx::test(migrator = "nib_server::MIGRATOR")]
+async fn the_viewer_gets_whole_pages(db: PgPool) {
+    use nib_client::types::ViewKind;
+    use nib_render::ink::{Pt, StrokeData};
+    use nib_render::notebook::{Notebook, Template, encode};
+    use nib_render::pixel::Bgrx;
+    use reqwest::header::{ETAG, IF_NONE_MATCH};
+
+    let api = serve(db.clone()).await;
+    users::create(&db, "ada@example.com", "Ada", "correct horse", Role::User).await.unwrap();
+    let login = LoginRequest { email: "ada@example.com".into(), password: "correct horse".into(), label: None };
+    let token = Client::new(&api).unwrap().login().body(login).send().await.unwrap().into_inner().token;
+    let web = http(&token);
+    let client = Client::new_with_client(&api, web.clone());
+    let upload = |path: &str, body: Vec<u8>| web.put(format!("{api}/files/upload")).query(&[("path", path)]).body(body).send();
+    let page = |path: &str, page: u32, width: u32| {
+        web.get(format!("{api}/files/page")).query(&[("path", path), ("page", &page.to_string()), ("width", &width.to_string())])
+    };
+    // A PNG's size, from its header.
+    let size = |png: &[u8]| {
+        let be = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap());
+        (be(&png[16..20]), be(&png[20..24]))
+    };
+
+    // An endless notebook written far down: one page, as tall as the ink.
+    let red = Bgrx::new(200, 0, 0);
+    let pts = (0..=16).map(|i| Pt { x: i as f32 * 100.0, y: 6000.0, r: 20.0 }).collect();
+    let stroke = StrokeData { color: red, pts, layer: 0, highlight: false, halo: false };
+    upload("Long.ink", encode(&Notebook::new(Template::Infinite, vec![stroke]))).await.unwrap();
+    let view = client.file_view().path("Long.ink").send().await.unwrap().into_inner();
+    assert_eq!((view.kind, view.pages), (ViewKind::Notebook, 1));
+    assert!(view.aspect > 3.5, "6020 / 1620 tall, got {}", view.aspect);
+
+    // Widths round up to the server's few: 700 is drawn at 800.
+    let first = page("Long.ink", 0, 700).send().await.unwrap();
+    assert_eq!(first.status(), 200);
+    let etag = first.headers()[ETAG].clone();
+    let png = first.bytes().await.unwrap();
+    let (w, h) = size(&png);
+    assert_eq!(w, 800);
+    assert!((h as f64 / w as f64 - view.aspect).abs() < 0.05, "the page is the shape the view said");
+    assert_eq!(page("Long.ink", 0, 750).header(IF_NONE_MATCH, etag).send().await.unwrap().status(), 304, "the same picture");
+    assert_eq!(size(&page("Long.ink", 0, 99999).send().await.unwrap().bytes().await.unwrap()).0, 2000, "at most 2000");
+
+    // No such page, file or kind.
+    assert_eq!(page("Long.ink", 1, 800).send().await.unwrap().status(), 404);
+    assert_eq!(page("Missing.ink", 0, 800).send().await.unwrap().status(), 404);
+    upload("readme.txt", b"hello".to_vec()).await.unwrap();
+    assert_eq!(client.file_view().path("readme.txt").send().await.unwrap_err().status().map(|s| s.as_u16()), Some(404));
+    assert_eq!(reqwest::get(format!("{api}/files/page?path=Long.ink")).await.unwrap().status(), 401);
+}
+
+#[sqlx::test(migrator = "nib_server::MIGRATOR")]
+async fn maps_are_viewed_and_exported(db: PgPool) {
+    use nib_client::types::ViewKind;
+    use nib_render::map::Map;
+    use reqwest::header::CONTENT_DISPOSITION;
+
+    let api = serve(db.clone()).await;
+    users::create(&db, "ada@example.com", "Ada", "correct horse", Role::User).await.unwrap();
+    let login = LoginRequest { email: "ada@example.com".into(), password: "correct horse".into(), label: None };
+    let token = Client::new(&api).unwrap().login().body(login).send().await.unwrap().into_inner().token;
+    let web = http(&token);
+    let client = Client::new_with_client(&api, web.clone());
+    let size = |png: &[u8]| {
+        let be = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap());
+        (be(&png[16..20]), be(&png[20..24]))
+    };
+    let mut map = Map::new(9);
+    map.paint_land(0.0, 0.0, 300.0, true);
+    let file = nib_render::map::encode(&map);
+    web.put(format!("{api}/files/upload")).query(&[("path", "Campaign/Westmarch.map")]).body(file).send().await.unwrap();
+
+    // A card, and one page in the viewer.
+    let card = web.get(format!("{api}/files/preview")).query(&[("path", "Campaign/Westmarch.map")]).send().await.unwrap();
+    assert_eq!(card.status(), 200);
+    let view = client.file_view().path("Campaign/Westmarch.map").send().await.unwrap().into_inner();
+    assert_eq!((view.kind, view.pages), (ViewKind::Map, 1));
+
+    // Exported whole at 1x and 2x, as a PNG named after it.
+    let export = |scale: &str| web.get(format!("{api}/files/export")).query(&[("path", "Campaign/Westmarch.map"), ("scale", scale)]).send();
+    let one = export("1").await.unwrap();
+    assert_eq!(one.status(), 200);
+    assert!(one.headers()[CONTENT_DISPOSITION].to_str().unwrap().contains("Westmarch.png"));
+    let (w1, h1) = size(&one.bytes().await.unwrap());
+    assert_eq!((w1, h1), nib_render::map::picture_size(&map, 1.0));
+    let (w2, _) = size(&export("2").await.unwrap().bytes().await.unwrap());
+    assert!(w2.abs_diff(2 * w1) <= 1, "twice as wide: {w2} for {w1}");
+    // Other scales and files aren't exported.
+    assert_eq!(export("3").await.unwrap().status(), 400);
+    web.put(format!("{api}/files/upload")).query(&[("path", "readme.txt")]).body("hello").send().await.unwrap();
+    let txt = web.get(format!("{api}/files/export")).query(&[("path", "readme.txt")]).send().await.unwrap();
+    assert_eq!(txt.status(), 404);
+    assert_eq!(reqwest::get(format!("{api}/files/export?path=Campaign/Westmarch.map")).await.unwrap().status(), 401);
+}

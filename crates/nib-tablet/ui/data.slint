@@ -1,28 +1,14 @@
-// Shell content. Apps, pinned items and views are placeholders for now;
-// the file lists come from the library on disk (see src/library_ui.rs).
+// Shell content: the sidebar's views; the file lists come from the library
+// on disk (see src/library_ui.rs).
 import { Entry, FileEntry, FileType, MenuItem, WifiNet } from "theme.slint";
 
 export global Shell {
-    in-out property <[Entry]> apps: [
-        { id: "notebook", name: "Notebook", icon: "notebook", kind: "app" },
-        { id: "files", name: "Files", icon: "folder", kind: "page" },
-        { id: "reader", name: "Reader", icon: "book", kind: "app" },
-        { id: "calendar", name: "Calendar", icon: "calendar", kind: "app" },
-        { id: "tasks", name: "Tasks", icon: "tasks", kind: "app" },
-        { id: "terminal", name: "Terminal", icon: "terminal", kind: "app" },
-        { id: "sync", name: "Sync", icon: "cloud", kind: "app" },
-        { id: "settings", name: "Settings", icon: "settings", kind: "page" },
-    ];
-    in-out property <[Entry]> pinned: [
-        { id: "notebook", name: "Daily notes", icon: "notebook", kind: "app" },
-        { id: "reader", name: "Reading now", icon: "book", kind: "app" },
-        { id: "tasks", name: "Today's tasks", icon: "tasks", kind: "app" },
-    ];
+    /// Home's app row: the apps that exist (src/apps/), then Files and
+    /// Settings. Filled by Rust (`library_ui.rs`).
+    in-out property <[Entry]> apps;
+    /// The sidebar's views: the lists that aren't a folder.
     in-out property <[Entry]> views: [
         { id: "recent", name: "Recent", icon: "clock", kind: "view" },
-        { id: "starred", name: "Starred", icon: "star", kind: "view" },
-        { id: "tag-work", name: "Work", icon: "tag", kind: "view" },
-        { id: "tag-ideas", name: "Ideas", icon: "tag", kind: "view" },
         { id: "trash", name: "Trash", icon: "trash", kind: "view" },
     ];
     /// Library root, shown on the home page. Filled by Rust.
@@ -85,6 +71,8 @@ export global Net {
     in-out property <string> state: "disconnected";
     /// The network connected, being joined, or that just failed.
     in-out property <string> ssid;
+    /// The tablet's IPv4 address while connected ("" otherwise).
+    in-out property <string> address;
     /// Why the last join failed.
     in-out property <string> reason;
     in-out property <[WifiNet]> networks;
@@ -129,6 +117,31 @@ export global Net {
     }
 }
 
+/// Settings > Sleep & power. Filled and handled by src/services.rs; the
+/// event loop reads `sleep-minutes`.
+export global PowerUi {
+    /// Sleep after this many minutes without input; 0 = never.
+    in-out property <int> sleep-minutes: 15;
+    /// On battery at this level or below, the tablet turns off.
+    in-out property <int> off-percent: 4;
+    callback sleep-minutes-picked(int);
+}
+
+/// Settings > About's software update. Filled and handled by
+/// src/update_ui.rs.
+export global Update {
+    /// This nib's build, as build.sh named it.
+    in-out property <string> installed;
+    /// Where the update is at: "Up to date", "<build> is available · 14.2 MB", ...
+    in-out property <string> detail;
+    /// The button beside it ("Check", "Install"), or none while busy.
+    in-out property <string> action;
+    /// Ask the server what it has (the pane opened).
+    callback check();
+    /// The button.
+    callback act();
+}
+
 /// Settings > Sync & account and the server dialog. Filled and handled by
 /// src/cloud_ui.rs.
 export global Account {
@@ -166,4 +179,65 @@ export global Account {
     callback sign-in();
     callback cancel();
     callback sign-out();
+}
+
+/// The device passcode in Settings (src/passcode_ui.rs). The digits typed
+/// stay in Rust: `typed` is one character per digit, for the dots.
+export global PasscodeUi {
+    /// Digits in the passcode; 0 when none is set.
+    in-out property <int> length;
+    /// The change screen (full screen, `PasscodeChange`): "" (closed) | old | new | again | busy
+    in-out property <string> step;
+    in-out property <string> typed;
+    /// Under the dots: what went wrong, or what to do.
+    in-out property <string> message;
+    /// Under the pane's row once the dialog closes ("Passcode changed.").
+    in-out property <string> status;
+    /// Read the length again (the pane opened).
+    callback check();
+    callback open();
+    callback digit(int);
+    callback back();
+    callback next();
+    callback cancel();
+}
+
+/// The passcode asked for after sleep (src/wake_lock.rs), over everything.
+export global LockUi {
+    in-out property <bool> locked;
+    /// Digits in the passcode; 0 when not known.
+    in-out property <int> length;
+    in-out property <string> typed;
+    /// "" | checking | locked
+    in-out property <string> state;
+    in-out property <string> message;
+    callback digit(int);
+    callback back();
+    callback done();
+}
+
+/// A line of Settings > Storage: a kind of file, how many, how big.
+export struct StorageRow {
+    icon: string,
+    label: string,
+    detail: string,
+    size: string,
+}
+
+/// Settings > Storage (src/storage_ui.rs): the disk the library is on, and
+/// what of nib's is on it.
+export global StorageUi {
+    /// The disk's space could be read.
+    in-out property <bool> known;
+    in-out property <string> free;
+    in-out property <string> used;
+    in-out property <string> total;
+    in-out property <float> used-fraction;
+    /// All of nib's library, Trash included.
+    in-out property <string> library;
+    in-out property <[StorageRow]> rows;
+    in-out property <int> trash-files;
+    in-out property <string> trash-size;
+    /// Count again (the pane opened, the Trash was emptied).
+    callback check();
 }

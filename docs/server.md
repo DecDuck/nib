@@ -9,6 +9,7 @@ OpenAPI spec generated from the code (oasgen), and `nib-client` is a typed clien
 | `crates/nib-server` | The server: `src/users.rs` (sign-in, users), `src/devices.rs` (tablet sign-in), `src/auth.rs` (passwords, tokens, extractors), `migrations/` |
 | `crates/nib-client` | Typed client, generated at build time from `openapi/openapi.json` |
 | `crates/nib-sync` | Keeps a library folder in step with the server over the live connection (the tablet uses it), see [Sync](#sync) |
+| `crates/nib-render` | The tablet's drawing code (ink, the notebook and notes formats, document pages), which the server draws [previews](#previews) with |
 | `crates/nib-e2e` | Tests that drive the real server through the client, against Postgres |
 | `web/` | The web UI (Nuxt 4, Nuxt UI): see `web/README.md` |
 | `deploy/helm/nib` | Helm chart for both, see [Deploying](#deploying) |
@@ -41,7 +42,8 @@ the first line of stdin. It is the only way to make the first admin; after that 
 | `DATABASE_URL` | (required) | Postgres connection string |
 | `BIND_ADDR` | `127.0.0.1:3000` | Where the server listens |
 | `PUBLIC_URL` | `http://<BIND_ADDR>` | Where people reach nib: the web UI (`http://localhost:3001` in development). The tablet shows `<PUBLIC_URL>/link` next to its code, and install links point here |
-| `NIB_TABLET_BUNDLE` | (none) | A `.tar.gz` of what `scripts/tablet/deploy.sh` copies to `/home/root/nib` (`scripts/tablet/build.sh` makes it: `nib-tablet-bundle.tar.gz`). Install links install it as well as signing in |
+| `NIB_TABLET_BUNDLE` | (none) | A `.tar.gz` of what `scripts/tablet/deploy.sh` copies to `/data/nib` (`scripts/tablet/build.sh` makes it: `nib-tablet-bundle.tar.gz`). Install links install it as well as signing in, and signed-in tablets update to it (below) |
+| `NIB_DEV_UPDATES` | off | `1`: admins can publish a tablet build to the running server (`scripts/tablet/publish.sh`). It replaces the file at `NIB_TABLET_BUNDLE` when that is set, otherwise it lasts until the server stops |
 
 ## Users and tokens
 
@@ -102,10 +104,40 @@ curl -fsSL <PUBLIC_URL>/api/install/<secret> | ssh root@10.11.99.1 sh
 script and the tablet, plugged in over USB, runs it. The link is a device code approved ahead of time for the signed-in
 user, so it works once and for 10 minutes. Fetching it makes the device token. The script writes
 `/home/root/nib/data/.account` (`server=` and `token=` lines, mode 600) and, when the server has `NIB_TABLET_BUNDLE`,
-unpacks the bundle into `/home/root/nib` first. nib reads the account file at startup, and again when Settings > Sync &
+unpacks the bundle into `/data/nib` first (where nib lives, so it can start before the passcode unlocks `/home`: `docs/tablet.md`, Starting at boot). nib reads the account file at startup, and again when Settings > Sync &
 account opens while it is signed out. `/api/install/{secret}` is
 plain axum (`install.rs`), not in the spec: it serves shell, and a used or expired link gets a 404 whose body is
 `exit 1`.
+
+## Tablet updates
+
+The server holds one tablet build: the bundle from `build.sh`, read from `NIB_TABLET_BUNDLE` at startup and kept in
+memory (`updates.rs`). A bundle is a .tar.gz of plain files at its top level, nib-tablet among them, and a `version`
+file naming the build (`<commit>[-dirty] <UTC date and time>`, also compiled into nib-tablet as `NIB_BUILD`). One
+without a `version` is named after its SHA-256.
+
+- `GET /updates/tablet` (signed in): the build's `version`, `sha256`, `size` and `published_at`; 404 when there is
+  none.
+- `GET /updates/tablet/bundle` (signed in): the bundle. Plain axum, not in the spec.
+- `PUT /updates/tablet` (admins, and only with `NIB_DEV_UPDATES`; 404 otherwise): publish a build, the request body
+  being the bundle, up to 256 MiB. The server checks it is a bundle (400 if not) before it replaces the old one.
+  Plain axum, not in the spec.
+
+The tablet's side is Settings > About: opening it asks for the build, and when it isn't the one running, Install
+downloads it, checks its SHA-256, puts it in place and restarts nib into it (`docs/tablet.md`, "Updates").
+
+Development, with the tablet signed in to a server on your computer:
+
+```sh
+# once; BIND_ADDR so the tablet can reach it; NIB_TABLET_BUNDLE too, to keep the build across restarts
+NIB_DEV_UPDATES=1 BIND_ADDR=0.0.0.0:3000 cargo run -p nib-server
+scripts/tablet/build.sh                          # each change, in WSL
+NIB_SERVER=http://<your computer>:3000 scripts/tablet/publish.sh
+```
+
+`publish.sh` signs in as an admin (asking for the email and password, or `NIB_EMAIL`/`NIB_PASSWORD`) and prints a
+token to reuse as `NIB_TOKEN`. Then tap Install under Settings > About on the tablet. In production, ship a build by
+changing the bundle image (`server.tabletBundle.image`); tablets offer it once the server restarts with it.
 
 ## Ask: language models
 
@@ -120,8 +152,10 @@ conversations: `ai.rs` (models and providers), `ask.rs` (the endpoints), table `
   says so as it starts), and with no models left the tablet hides the Ask brush. Per model: `label`, `max_tokens` (default 4096; sent to OpenAI's own API as
   `max_completion_tokens`, which also counts a reasoning model's thinking, so give those more), `effort` (Anthropic's
   effort; for `openai` providers `reasoning_effort`, only for reasoning models) and, for Anthropic, `fallbacks` (if
-  the model declines, the API answers with another; only for models that support it).
-  The model must read images. With no file, there are no models and Ask answers that it can't.
+  the model declines, the API answers with another; only for models that support it). `handwriting` (optional) names
+  the model that reads handwriting when MyScript isn't set up (below): best a small, cheap one.
+  The model must read images, and with Outline set up use tools (below). With no file, there are no models and Ask
+  answers that it can't.
 
   ```json
   {
@@ -144,6 +178,48 @@ conversations: `ai.rs` (models and providers), `ask.rs` (the endpoints), table `
   exchanges as text, then the new page. It reads the handwritten question itself and writes its reading first,
   between `<question>` tags; the server keeps that as the exchange's question and sends on only the reply. An
   exchange is kept once its reply is complete, and not if the tablet stopped listening.
+- **Tools**: `Ai::converse` runs a conversation with tools: it asks, runs the tools the model asks for, gives it what
+  they returned and asks again, at most 8 requests (the last with `tool_choice: none`), both for Anthropic
+  (`tool_use` blocks; thinking blocks are sent back as they came) and OpenAI-style providers (`tool_calls`). Each
+  round's first 240 characters are held back until it is clear no tool use follows: text before one ("Let me look
+  that up.") is an aside, kept out of the answer. With Outline set up the Ask brush gets its two tools, and the
+  question's `<question>` reading may come in such an aside.
+
+## Outline
+
+An [Outline](https://www.getoutline.com) wiki, read from the tablet through nib-server (`outline.rs`): the tablet's
+Outline app browses, searches and reads it and asks questions answered from it, and the Ask brush can look things
+up in it. The tablet never sees Outline's address or key.
+
+- **Set up** with `OUTLINE_URL` (the wiki's address; `https://` is assumed, a trailing `/api` is fine) and
+  `OUTLINE_API_KEY` (from Outline's Settings > API; a read-only key is enough). Without them the endpoints answer
+  409 and the Ask brush has no lookup. In the chart: put both in `server.env`, or the key in `server.ai.apiKeys`
+  (every key there becomes an environment variable). One wiki for the server, read with that key, whoever asks.
+- **Endpoints** (in the spec, tag `outline`): `GET /api/outline/collections`, `GET /api/outline/collections/{id}`
+  (its documents in order, each with its depth), `GET /api/outline/search?query=` and `GET
+  /api/outline/documents/{id}` (an id or Outline's short url id). A document comes as blocks of plain text (`h1`,
+  `h2`, `h3`, `p`, `item` with its depth and mark, `quote`, `code`, `row`, `rule`), read from its Markdown here
+  with pulldown-cmark (Outline's `:::` notices become quotes, images are left out), and the documents it links to.
+- **`POST /api/outline/ask`** (not in the spec: a stream) takes `{question, history: [{question, answer}]}` (the
+  last 10 are used, for follow-ups) and asks the user's model with two tools, `search_notes` and `read_note`.
+  It answers `application/x-ndjson`: `{"step": ...}` as the model looks things up (`Searching for "Vex"`),
+  `{"source": {id, title}}` for each document it read, `{"text": ...}` as the answer comes, then `{"done": true}` or
+  `{"error": ...}`. Nothing is kept: the tablet holds the conversation while its page is open.
+
+## Handwriting
+
+The tablet's write-to-search field (the Outline app's) sends the pen's strokes to `POST /api/handwriting` (in the
+spec: `{strokes: [{x, y, t}], dpi}`, panel pixels and epoch milliseconds) and gets `{text, engine}` back
+(`handwriting.rs`).
+
+- **MyScript** reads the strokes themselves, as reMarkable's conversion does: set `MYSCRIPT_APPLICATION_KEY` and
+  `MYSCRIPT_HMAC_KEY` (from developer.myscript.com) and optionally `MYSCRIPT_LANG` (default `en_US`). The first
+  2,000 requests a month are free (their developer tier, which they label for testing and development), then about
+  $10 per 1,000; each reading is one request. The request is the one MyScript's own client (iinkTS) makes: `POST
+  https://cloud.myscript.com/api/v4.0/iink/recognize`, `Accept: text/plain`, the body signed with HMAC-SHA512 (key:
+  application key + HMAC key) in the `hmac` header, positions scaled to millimetres by `scaleX`/`scaleY`.
+- **Otherwise**, or when MyScript fails, a model reads a picture of the strokes cropped to them (a few hundred
+  tokens): the AI configuration's `handwriting` model, else the user's Ask model. With neither, 409.
 
 ## Sync
 
@@ -193,6 +269,59 @@ event), so tablets pick it up at once and the page itself refreshes on that even
   into an existing folder and never replaces anything: a taken name becomes `Name 2.ext`. A download names the file
   in `Content-Disposition` and is typed by its extension.
 - `cargo test -p nib-e2e --test files` drives these alongside a syncing device.
+
+### Previews
+
+`GET /files/preview?path=` (`previews.rs`, plain axum) is a 360 x 450 PNG of a file, drawn from the contents the
+server holds by `nib-render`, the code the tablet draws its file cards with, so the web shows what the tablet
+does, in colour. The Files page shows them as cards (and keeps a table, a button away).
+
+- A notebook: its first page, ruled if it is, its visible layers' ink in colour (an endless page's ink shifted
+  into view, as on the tablet). A map (the Maps app's `.map`): all of it, fitted. A PDF: the page it was left at, from the head of its notes (`<file>.pdf.nib`). An
+  EPUB: its cover, else its first page. Anything else, or a file that won't draw, is a 404 and the page shows the
+  type's icon.
+- **PDF, EPUB and images need the `documents` feature** (`cargo build -p nib-server --features documents`), which builds
+  MuPDF from source (a C compiler and libclang; on Windows `scripts\win-cargo`). It is off by default: MuPDF is
+  AGPL-3.0, and a server built with it must offer its source to the people who use it. Without it, documents
+  are 404 like any file without a preview.
+- The `ETag` names what the preview is drawn from (the file's hash, and its notes' for a PDF, and the preview
+  version): `Cache-Control: private, no-cache`, so browsers ask every time and get 304 for one query until the
+  file changes. The page puts the hashes in the address (`&v=`, ignored by the server) so a changed file is a new
+  picture. Drawn pictures are kept in memory per process (96 MiB, with the viewer's pages), and so are the files
+  they were drawn from (192 MiB: a viewer asks for page after page of one); two are drawn at a time, and a
+  document is read whole into memory to draw it. Bump `VERSION` in `previews.rs` when pictures are drawn
+  differently.
+
+### The viewer
+
+Clicking a notebook, map, PDF, EPUB or image on the Files page opens it big, at `/view?path=` (`web/app/pages/view.vue`):
+every page down one column, a page box, zoom (six page widths, kept in a cookie) and Download. Keys: Esc back to
+the folder, `+`/`-` zoom, arrows (or Alt+up/down) a page at a time. Pages load as they scroll into view and are
+named by the file's and its notes' hashes, so an edit on a tablet shows as soon as it syncs.
+
+- `GET /files/view?path=` (in the spec): `kind`, `pages` and the first page's `aspect` (height over width). A
+  notebook is one page: all of it (an A4 page, or for an endless one everything written on it, cut at 12 widths
+  tall). A document has its pages as the tablet's reader lays them out: an EPUB reflowed to the panel's page at
+  the font size in its notes. A map is one page: all of it. Counts are kept per file and notes version. 404 for
+  anything else.
+- `GET /files/page?path=&page=&width=` (plain axum): one page as a PNG, `width` rounded up to 480, 800, 1200,
+  1600 or 2000 pixels (so each page is drawn once for many screens), as tall as the page is. A document's notes
+  (`<file>.nib`) are drawn on it: the visible layers' ink, highlighter included, where it was written. ETags and
+  caching as for previews.
+- PDF, EPUB and images need the `documents` feature, as previews do: without it the viewer says the file can't be shown
+  and offers the download.
+
+### Exporting maps
+
+A map's menu on the Files page, and the viewer's Export PNG button, save all of the map as a PNG at 1x (a map pixel
+to a pixel: as the tablet shows it at 100 %, about 229 dpi), 2x or 4x (for print).
+
+- `GET /files/export?path=&scale=` (plain axum, `previews.rs`): the PNG, as a download named after the map. `scale`
+  is 1, 2 or 4 (else 400); a file that isn't a map is 404 (a type without pictures) or 400. The map is drawn in
+  strips straight into the PNG encoder (`nib_render::map::export_png`), its coast, symbols and ink in full, so a
+  large one needs no picture of it all in memory; one too big (over 20 000 pixels across) is a 400 saying so.
+  Not cached: exports are rare and can be large.
+- The page fetches it rather than navigating to it (`useMapExport`), so a refusal shows as a toast.
 
 ## The live connection
 

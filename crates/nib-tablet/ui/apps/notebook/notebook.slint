@@ -33,7 +33,7 @@
 // app's state, and handles its callbacks. `NotebookApp` is the page as the
 // shell places it; `NotebookOverlays` the template picker, shown over the
 // shell's pages when the + menu's Notebook is picked.
-import { Theme, Palette } from "../../theme.slint";
+import { Theme, Palette, Compact } from "../../theme.slint";
 import { Icon } from "../../icons.slint";
 import { Card, NumberPad, TextField } from "../../widgets.slint";
 import { ReaderTop, ReaderBottom, GoToDrop, FontDrop, OptionsDrop, FontWarning } from "reader.slint";
@@ -227,8 +227,8 @@ component IconButton inherits Rectangle {
     in property <string> icon;
     in property <bool> enabled: true;
     callback clicked();
-    width: Theme.control;
-    height: Theme.control;
+    width: Compact.control;
+    height: Compact.control;
     Icon { name: root.icon; size: 24px; color: root.enabled ? Theme.ink : Theme.line; }
     TouchArea {
         clicked => {
@@ -249,7 +249,7 @@ component LogSlider inherits Rectangle {
     property <length> knob: 16px;
     property <length> track: root.width - root.knob;
     property <float> t: clamp(log(root.value / root.min, root.max / root.min), 0, 1);
-    height: Theme.control;
+    height: Compact.control;
 
     function set-at(x: length) {
         let t = clamp((x - root.knob / 2) / root.track, 0, 1);
@@ -298,8 +298,8 @@ component SizeDialog inherits Card {
     }
 
     body := VerticalLayout {
-        padding: Theme.pad;
-        spacing: Theme.gap;
+        padding: Compact.pad;
+        spacing: Compact.gap;
         Text { text: "Brush size"; font-size: Theme.font-large; font-weight: 800; }
         Rectangle {
             height: 120px;
@@ -307,10 +307,10 @@ component SizeDialog inherits Card {
             Rectangle { width: parent.d; height: parent.d; border-radius: parent.d / 2; background: Theme.ink; }
         }
         HorizontalLayout {
-            spacing: Theme.gap;
-            IconButton { icon: "minus"; clicked => { root.step(false); } }
+            spacing: Compact.gap;
+            IconButton { width: Compact.control; height: Compact.control; icon: "minus"; clicked => { root.step(false); } }
             TextField { text: root.value + "%"; }
-            IconButton { icon: "plus"; clicked => { root.step(true); } }
+            IconButton { width: Compact.control; height: Compact.control; icon: "plus"; clicked => { root.step(true); } }
         }
         LogSlider {
             value <=> root.value;
@@ -408,18 +408,18 @@ export component NotebookPage inherits Rectangle {
     property <string> tool-icon: root.select-tool ? (root.select-area ? "select-area" : "lasso") : root.brush-index == Tools.ask-index ? Tools.ask.icon : Tools.brushes[root.brush-index].icon;
 
     // Strip and flyout geometry (page coordinates).
-    property <length> strip-x: root.width - Strip.cell - Theme.shadow - Strip.margin;
+    property <length> strip-x: root.width - Strip.cell - Strip.margin;
     property <length> strip-y: Strip.margin;
     property <int> cells: root.tools-open ? (root.reader ? 7 : 8) : 3;
     property <length> strip-h: root.cells * Strip.cell;
     property <int> menu-cell: root.menu == "layers" ? 2 : root.menu == "brush" ? 3 : root.menu == "size" ? 4 : root.menu == "colour" ? 5 : 0;
     property <int> colour-rows: ceil(Palette.accents.length / Strip.swatch-columns);
-    property <length> fly-w: root.menu == "layers" ? 5 * Theme.control + 2 * Strip.pad + 4 * Strip.pad
+    property <length> fly-w: root.menu == "layers" ? 5 * Compact.control + 2 * Strip.pad + 4 * Strip.pad
         : root.menu == "brush" ? 220px
         : root.menu == "size" ? Strip.pad * 2 + (Tools.sizes.length + 1) * Strip.cell - Theme.stroke
         : root.menu == "colour" ? Strip.pad * (Strip.swatch-columns + 1) + Strip.swatch-columns * Strip.swatch
         : 0;
-    property <length> fly-h: root.menu == "layers" ? Strip.pad * 2 + root.layers.length * Strip.row + 1px + Theme.control + Strip.pad
+    property <length> fly-h: root.menu == "layers" ? Strip.pad * 2 + root.layers.length * Strip.row + 1px + Compact.control + Strip.pad
         : root.menu == "brush" ? Strip.pad * 2 + (Tools.brushes.length + 2 + (root.ask-available ? 1 : 0)) * Strip.row + 1px
         : root.menu == "size" ? Strip.cell
         : root.menu == "colour" ? max(Strip.cell, Strip.pad * (root.colour-rows + 1) + root.colour-rows * Strip.swatch)
@@ -429,16 +429,15 @@ export component NotebookPage inherits Rectangle {
     property <length> fly-y: root.strip-y + root.menu-cell * Strip.cell;
     property <bool> fly-open: root.show-strip && root.menu != "" && (root.tools-open || root.menu == "layers");
 
-    // Where ink must not go: the strip and the open flyout, each with its
-    // hard shadow. Two rects, so ink beside a short flyout stays visible.
+    // Where ink must not go: the strip and the open flyout. Two rects, so ink beside a short flyout stays visible.
     out property <length> ink-hole-x: root.absolute-position.x + root.strip-x;
     out property <length> ink-hole-y: root.absolute-position.y + root.strip-y;
-    out property <length> ink-hole-width: root.show-strip ? Strip.cell + Theme.shadow : 0;
-    out property <length> ink-hole-height: root.show-strip ? root.strip-h + Theme.shadow : 0;
+    out property <length> ink-hole-width: root.show-strip ? Strip.cell : 0;
+    out property <length> ink-hole-height: root.show-strip ? root.strip-h : 0;
     out property <length> flyout-hole-x: root.absolute-position.x + root.fly-x;
     out property <length> flyout-hole-y: root.absolute-position.y + root.fly-y;
-    out property <length> flyout-hole-width: root.fly-open ? root.fly-w + Theme.shadow : 0;
-    out property <length> flyout-hole-height: root.fly-open ? root.fly-h + Theme.shadow : 0;
+    out property <length> flyout-hole-width: root.fly-open ? root.fly-w : 0;
+    out property <length> flyout-hole-height: root.fly-open ? root.fly-h : 0;
 
     function toggle(m: string) {
         root.menu = root.menu == m ? "" : m;
@@ -515,12 +514,15 @@ export component NotebookPage inherits Rectangle {
         }
     }
 
-    // Flyout first, so the strip is drawn over its shadow.
+    // Flyout first, so the strip is drawn over its joining edge.
     if root.fly-open: Card {
         x: root.fly-x;
         y: root.fly-y;
         width: root.fly-w;
         height: root.fly-h;
+        // Square where it joins the strip's cell, round elsewhere.
+        border-top-right-radius: 0;
+        border-bottom-right-radius: 0;
 
         // Rows top layer first; the strip cell shows which is current. The
         // eye shows and hides; the rest of the row picks.
@@ -536,8 +538,8 @@ export component NotebookPage inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 6px;
-                    IconButton {
-                        y: (Strip.row - Theme.control) / 2;
+                    IconButton { width: Compact.control; height: Compact.control;
+                        y: (Strip.row - Compact.control) / 2;
                         icon: l.visible ? "eye" : "eye-off";
                         clicked => { root.layer-op("toggle", l.index); }
                     }
@@ -554,28 +556,28 @@ export component NotebookPage inherits Rectangle {
             HorizontalLayout {
                 padding-top: Strip.pad;
                 spacing: Strip.pad;
-                IconButton {
+                IconButton { width: Compact.control; height: Compact.control;
                     icon: "plus";
                     enabled: root.layers.length < Tools.max-layers;
                     clicked => { root.layer-op("add", 0); }
                 }
-                IconButton {
+                IconButton { width: Compact.control; height: Compact.control;
                     icon: "arrow-up";
                     enabled: root.current-layer < root.layers.length - 1;
                     clicked => { root.layer-op("up", 0); }
                 }
-                IconButton {
+                IconButton { width: Compact.control; height: Compact.control;
                     icon: "arrow-down";
                     enabled: root.current-layer > 0;
                     clicked => { root.layer-op("down", 0); }
                 }
-                IconButton {
+                IconButton { width: Compact.control; height: Compact.control;
                     icon: "trash";
                     enabled: root.layers.length > 1;
                     clicked => { root.layer-op("delete", 0); }
                 }
                 // What it will do: show them all if any is hidden.
-                IconButton {
+                IconButton { width: Compact.control; height: Compact.control;
                     icon: root.all-layers-visible ? "eye-off" : "eye";
                     clicked => { root.layer-op("all", root.all-layers-visible ? 0 : 1); }
                 }
@@ -843,10 +845,10 @@ export component NotebookPage inherits Rectangle {
             root.annotate = true;
         }
     }
-    // Dropups stand a shadow's width above the bar.
-    property <length> drop-bottom: bottom.y - Theme.shadow - Theme.gap / 2;
+    // Dropups stand a little above the bar.
+    property <length> drop-bottom: bottom.y - Compact.gap / 2;
     if root.reader-menu && root.reader-drop == "goto": GoToDrop {
-        x: Theme.gap;
+        x: Compact.gap;
         y: root.drop-bottom - self.height;
         pages: root.pages;
         go(p) => {
@@ -855,7 +857,7 @@ export component NotebookPage inherits Rectangle {
         }
     }
     if root.reader-menu && root.reader-drop == "font": FontDrop {
-        x: min(bottom.font-x, parent.width - self.width - Theme.shadow - Theme.gap);
+        x: min(bottom.font-x, parent.width - self.width - Compact.gap);
         y: root.drop-bottom - self.height;
         font-size: root.font-size;
         step(d) => {
@@ -868,7 +870,7 @@ export component NotebookPage inherits Rectangle {
         }
     }
     if root.reader-menu && root.reader-drop == "options": OptionsDrop {
-        x: parent.width - self.width - Theme.shadow - Theme.gap;
+        x: parent.width - self.width - Compact.gap;
         y: root.drop-bottom - self.height;
         progress <=> root.reader-progress;
         progress-changed(on) => { root.reader-progress-changed(on); }

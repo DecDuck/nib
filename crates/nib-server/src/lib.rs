@@ -4,13 +4,17 @@ pub mod auth;
 pub mod devices;
 pub mod error;
 pub mod files;
+pub mod handwriting;
 pub mod install;
 pub mod live;
 pub mod models;
+pub mod outline;
+pub mod previews;
 pub mod routes;
 pub mod session;
 pub mod state;
 pub mod sync;
+pub mod updates;
 pub mod users;
 
 use axum::Router;
@@ -57,6 +61,13 @@ fn build() -> (OpenAPI, Router<AppState>) {
         .post("/files/folder", files::create_folder)
         .post("/files/move", files::move_file)
         .post("/files/delete", files::delete_files)
+        .get("/files/view", previews::view)
+        .get("/updates/tablet", updates::tablet_update)
+        .post("/handwriting", handwriting::read)
+        .get("/outline/collections", outline::collections)
+        .get("/outline/collections/{id}", outline::collection)
+        .get("/outline/search", outline::search)
+        .get("/outline/documents/{id}", outline::document)
         .route_json_spec("/openapi.json");
 
     server.openapi.info.title = "Nib API".to_string();
@@ -64,13 +75,14 @@ fn build() -> (OpenAPI, Router<AppState>) {
     finish_spec(&mut server.openapi);
     let spec = server.openapi.clone();
     // Not in the spec: shell, the web UI's cookie sessions, a stream, raw
-    // bytes and the live WebSocket.
+    // bytes, images and the live WebSocket.
     let plain = Router::new()
         .route("/install/{secret}", axum::routing::get(install::install_script))
         .route(
             "/ask",
             axum::routing::post(ask::ask).layer(axum::extract::DefaultBodyLimit::max(ask::MAX_IMAGE + (64 << 10))),
         )
+        .route("/outline/ask", axum::routing::post(outline::ask))
         .route(
             "/sync/blobs/{hash}",
             axum::routing::put(sync::put_blob)
@@ -81,7 +93,15 @@ fn build() -> (OpenAPI, Router<AppState>) {
             "/files/upload",
             axum::routing::put(files::upload).layer(axum::extract::DefaultBodyLimit::max(sync::MAX_BLOB)),
         )
+        .route(
+            "/updates/tablet",
+            axum::routing::put(updates::publish).layer(axum::extract::DefaultBodyLimit::max(updates::MAX_BUNDLE)),
+        )
+        .route("/updates/tablet/bundle", axum::routing::get(updates::bundle))
         .route("/files/download", axum::routing::get(files::download))
+        .route("/files/preview", axum::routing::get(previews::preview))
+        .route("/files/page", axum::routing::get(previews::page))
+        .route("/files/export", axum::routing::get(previews::export))
         .route("/live", axum::routing::get(live::live))
         .route("/session", axum::routing::post(session::create_session).delete(session::delete_session));
     (spec, server.freeze().into_router().merge(plain))

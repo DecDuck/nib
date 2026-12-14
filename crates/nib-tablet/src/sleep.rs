@@ -1,15 +1,24 @@
-//! Power key semantics and sleep state.
+//! Power key semantics, sleep state and when to sleep or turn off.
 //!
 //! Short press: sleep (or wake, when the platform did not really suspend).
 //! Hold for [`LONG_PRESS`]: quit the app (run-nib.sh then restores xochitl).
+//! Nothing touched for the time set in Settings > Sleep & power: sleep.
 //!
 //! Falling asleep is not one blocking step: the sleep screen is drawn and the
 //! light goes off at once, then the suspend is attempted once the e-paper
 //! power chip allows it (up to 30 s after the last refresh, see
-//! `nib_system::Power::busy_for`). A refused suspend is retried; the sleep
-//! screen stays up the whole time and the power key still wakes.
+//! `nib_system::Power::busy_for`). A refused suspend is retried, quickly a
+//! few times, then every minute for as long as it takes: staying awake behind
+//! the sleep screen would empty the battery. The power key still wakes.
+//!
+//! The battery is never run flat: on battery at [`OFF_PERCENT`] or less, nib
+//! turns the tablet off ([`battery_empty`]). Asleep, nothing runs, so the
+//! suspend sets an alarm ([`alarm_after`]) that wakes the tablet to check,
+//! with the screen left as it is, and it goes back to sleep.
 
 use std::time::{Duration, Instant};
+
+use nib_system::BatteryStatus;
 
 pub const LONG_PRESS: Duration = Duration::from_secs(2);
 /// Time for the sleep screen's full refresh to finish before suspending.
@@ -18,8 +27,27 @@ const SETTLE: Duration = if cfg!(test) { Duration::ZERO } else { Duration::from_
 const MARGIN: Duration = Duration::from_millis(500);
 /// Wait before retrying a suspend the kernel refused.
 const RETRY: Duration = Duration::from_secs(2);
-/// Refused suspends in a row before giving up (the sleep screen stays).
+/// Quick retries of a refused suspend before retrying only every [`SLOW_RETRY`].
 pub const MAX_TRIES: u32 = 5;
+const SLOW_RETRY: Duration = Duration::from_secs(60);
+
+/// On battery at this level or below, the tablet turns off.
+pub const OFF_PERCENT: u8 = 4;
+/// Asleep, how often the alarm wakes the tablet to check the battery; more
+/// often once it is at [`NEAR_EMPTY`] or below.
+const ALARM: Duration = Duration::from_secs(6 * 60 * 60);
+const ALARM_NEAR_EMPTY: Duration = Duration::from_secs(60 * 60);
+const NEAR_EMPTY: u8 = 15;
+
+/// Whether the tablet should turn off now: on battery and nearly empty.
+pub fn battery_empty(status: &BatteryStatus) -> bool {
+    !status.plugged_in && status.percent <= OFF_PERCENT
+}
+
+/// How long to sleep before waking to check the battery, at `percent`.
+pub fn alarm_after(percent: u8) -> Duration {
+    if percent <= NEAR_EMPTY { ALARM_NEAR_EMPTY } else { ALARM }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerAction {
@@ -38,6 +66,8 @@ pub struct Sleep {
     suspend_at: Option<Instant>,
     /// Refused suspends since falling asleep.
     tries: u32,
+    /// When the user last did something (awake), for sleeping when idle.
+    active_at: Option<Instant>,
 }
 
 impl Sleep {
@@ -85,19 +115,40 @@ impl Sleep {
         true
     }
 
-    /// The kernel refused to suspend: try again shortly, up to [`MAX_TRIES`].
-    /// Returns false once it has given up.
-    pub fn suspend_failed(&mut self, now: Instant) -> bool {
+    /// The kernel refused to suspend: try again shortly, [`MAX_TRIES`]
+    /// times, then every minute. Returns how long until the next try.
+    pub fn suspend_failed(&mut self, now: Instant) -> Duration {
         self.tries += 1;
-        let again = self.tries < MAX_TRIES;
-        self.suspend_at = again.then_some(now + RETRY);
-        again
+        let wait = if self.tries < MAX_TRIES { RETRY } else { SLOW_RETRY };
+        self.suspend_at = Some(now + wait);
+        wait
+    }
+
+    /// The alarm woke the tablet and it is staying asleep: suspend again
+    /// (nothing was drawn, so the hardware lets it at once).
+    pub fn sleep_again(&mut self, now: Instant) {
+        self.suspend_at = Some(now);
+        self.tries = 0;
     }
 
     /// Returns the frontlight level to restore.
     pub fn wake(&mut self) -> Option<u8> {
         self.suspend_at = None;
+        self.active_at = None;
         self.saved_light.take()
+    }
+
+    /// The user did something.
+    pub fn touched(&mut self, now: Instant) {
+        self.active_at = Some(now);
+    }
+
+    /// True when awake and nothing has been touched for `after` (`None`:
+    /// never sleep when idle). Time starts on the first call, and again on
+    /// waking.
+    pub fn idle_due(&mut self, now: Instant, after: Option<Duration>) -> bool {
+        let since = *self.active_at.get_or_insert(now);
+        !self.is_asleep() && after.is_some_and(|after| now.duration_since(since) >= after)
     }
 }
 
@@ -146,18 +197,66 @@ mod tests {
     }
 
     #[test]
-    fn refused_suspends_are_retried_then_given_up() {
+    fn refused_suspends_are_retried_quickly_then_every_minute() {
         let t = Instant::now();
         let mut s = Sleep::default();
         s.fall_asleep(40, t);
         assert!(s.ready_to_suspend(t, Duration::ZERO));
         for _ in 1..MAX_TRIES {
-            assert!(s.suspend_failed(t));
+            assert_eq!(s.suspend_failed(t), RETRY);
             assert_eq!(s.deadline(), Some(t + RETRY));
             assert!(s.ready_to_suspend(t + RETRY, Duration::ZERO));
         }
-        assert!(!s.suspend_failed(t), "gives up after MAX_TRIES");
-        assert_eq!(s.deadline(), None);
+        for _ in 0..3 {
+            assert_eq!(s.suspend_failed(t), SLOW_RETRY, "never gives up: awake behind the sleep screen drains the battery");
+            assert_eq!(s.deadline(), Some(t + SLOW_RETRY));
+        }
         assert!(s.is_asleep(), "still on the sleep screen; power wakes it");
+    }
+
+    #[test]
+    fn sleeps_when_idle() {
+        let t = Instant::now();
+        let min = Duration::from_secs(60);
+        let mut s = Sleep::default();
+        assert!(!s.idle_due(t, Some(min)), "time starts now");
+        assert!(!s.idle_due(t + min - Duration::from_secs(1), Some(min)));
+        s.touched(t + Duration::from_secs(30));
+        assert!(!s.idle_due(t + min, Some(min)), "touching starts it again");
+        assert!(s.idle_due(t + min + Duration::from_secs(30), Some(min)));
+        assert!(!s.idle_due(t + 10 * min, None), "never");
+        s.fall_asleep(40, t + 2 * min);
+        assert!(!s.idle_due(t + 10 * min, Some(min)), "already asleep");
+        s.wake();
+        assert!(!s.idle_due(t + 10 * min, Some(min)), "waking starts it again");
+        assert!(s.idle_due(t + 11 * min, Some(min)));
+    }
+
+    #[test]
+    fn the_alarm_puts_it_straight_back_to_sleep() {
+        let t = Instant::now();
+        let mut s = Sleep::default();
+        s.fall_asleep(40, t);
+        assert!(s.ready_to_suspend(t, Duration::ZERO));
+        s.sleep_again(t + ALARM);
+        assert!(s.is_asleep(), "the light stays off, the sleep screen up");
+        assert!(s.ready_to_suspend(t + ALARM, Duration::ZERO));
+    }
+
+    #[test]
+    fn turns_off_on_battery_when_nearly_empty() {
+        let status = |percent, plugged_in| BatteryStatus {
+            percent,
+            plugged_in,
+            state: nib_system::ChargeState::Discharging,
+            temperature_c: None,
+            seconds_remaining: None,
+        };
+        assert!(battery_empty(&status(OFF_PERCENT, false)));
+        assert!(battery_empty(&status(0, false)));
+        assert!(!battery_empty(&status(OFF_PERCENT + 1, false)));
+        assert!(!battery_empty(&status(1, true)), "not while plugged in");
+        assert_eq!(alarm_after(80), ALARM);
+        assert_eq!(alarm_after(NEAR_EMPTY), ALARM_NEAR_EMPTY, "checked hourly near the end");
     }
 }

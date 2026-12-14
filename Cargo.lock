@@ -3242,15 +3242,29 @@ version = "0.1.0"
 dependencies = [
  "axum 0.8.9",
  "chrono",
+ "flate2",
  "nib-client",
+ "nib-render",
  "nib-server",
  "nib-sync",
  "reqwest",
  "serde_json",
  "sha2",
  "sqlx",
+ "tar",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "nib-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "miniz_oxide 0.8.9",
+ "mupdf",
+ "png",
+ "slint",
 ]
 
 [[package]]
@@ -3261,15 +3275,19 @@ dependencies = [
  "axum 0.8.9",
  "base64 0.23.1",
  "chrono",
+ "flate2",
  "futures",
  "getrandom 0.4.4",
+ "nib-render",
  "oasgen",
+ "pulldown-cmark",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
  "sha2",
  "sqlx",
+ "tar",
  "tokio",
  "uuid",
  "webpki-roots",
@@ -3295,6 +3313,7 @@ dependencies = [
 name = "nib-system"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "zbus",
 ]
@@ -3304,12 +3323,12 @@ name = "nib-tablet"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "flate2",
  "fontique",
  "libc",
  "minifb",
- "miniz_oxide 0.8.9",
- "mupdf",
  "nib-client",
+ "nib-render",
  "nib-sync",
  "nib-system",
  "png",
@@ -3318,8 +3337,10 @@ dependencies = [
  "reqwest",
  "rustls",
  "serde_json",
+ "sha2",
  "slint",
  "slint-build",
+ "tar",
  "tokio",
  "webpki-roots",
 ]

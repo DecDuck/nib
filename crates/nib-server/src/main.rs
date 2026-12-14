@@ -2,7 +2,10 @@
 //!
 //! Configuration is from the environment (or a `.env` file in the working
 //! directory): `DATABASE_URL`, `BIND_ADDR`, `PUBLIC_URL`, `NIB_TABLET_BUNDLE`,
-//! `NIB_AI_CONFIG` (the language models, see `ai.rs`).
+//! `NIB_DEV_UPDATES` (publishing tablet builds, see `updates.rs`), `NIB_AI_CONFIG`
+//! (the language models, see `ai.rs`), `OUTLINE_URL` and `OUTLINE_API_KEY`
+//! (an Outline wiki to read, see `outline.rs`), `MYSCRIPT_APPLICATION_KEY` and
+//! `MYSCRIPT_HMAC_KEY` (handwriting recognition, see `handwriting.rs`).
 
 use std::io::BufRead;
 use std::net::SocketAddr;
@@ -53,7 +56,18 @@ async fn serve() -> Result<(), String> {
         .map_err(|e| format!("invalid BIND_ADDR: {e}"))?;
     let public_url = std::env::var("PUBLIC_URL").unwrap_or_else(|_| format!("http://{addr}"));
     let mut state = AppState::new(connect().await?, public_url);
-    state.tablet_bundle = std::env::var_os("NIB_TABLET_BUNDLE").map(Into::into);
+    let dev = std::env::var("NIB_DEV_UPDATES").is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
+    let updates = nib_server::updates::Updates::new(std::env::var_os("NIB_TABLET_BUNDLE").map(Into::into), dev);
+    updates.load().await?;
+    match updates.current() {
+        Some(b) => eprintln!("nib-server: tablet build {} ({} bytes)", b.version, b.size),
+        None if dev => eprintln!("nib-server: no tablet build yet; publish one with scripts/tablet/publish.sh"),
+        None => {}
+    }
+    if dev {
+        eprintln!("nib-server: NIB_DEV_UPDATES is on: admins can publish tablet builds");
+    }
+    state.updates = std::sync::Arc::new(updates);
     state.ai = std::sync::Arc::new(nib_server::ai::Ai::from_env()?);
     for warning in &state.ai.skipped {
         eprintln!("nib-server: AI: {warning}");
@@ -63,6 +77,17 @@ async fn serve() -> Result<(), String> {
         eprintln!("nib-server: no AI models set up (NIB_AI_CONFIG): the Ask brush can't answer");
     } else {
         eprintln!("nib-server: AI models: {}", models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    state.outline = nib_server::outline::Outline::from_env().map(std::sync::Arc::new);
+    match &state.outline {
+        Some(o) => eprintln!("nib-server: Outline: {}", o.address()),
+        None => eprintln!("nib-server: no Outline wiki set up (OUTLINE_URL, OUTLINE_API_KEY)"),
+    }
+    state.myscript = nib_server::handwriting::MyScript::from_env().map(std::sync::Arc::new);
+    match (&state.myscript, state.ai.handwriting()) {
+        (Some(m), _) => eprintln!("nib-server: handwriting: MyScript ({})", m.lang()),
+        (None, Some(model)) => eprintln!("nib-server: handwriting: {} (no MyScript keys)", model.key),
+        (None, None) => eprintln!("nib-server: handwriting: the Ask model, if any (no MyScript keys, no AI handwriting model)"),
     }
     let db = state.db.clone();
     tokio::spawn(async move {

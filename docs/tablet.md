@@ -7,7 +7,8 @@
 | `quill-sys` | Raw FFI for quill's C ABI (`src/quill.h`). Links `libquill.so` only for `aarch64-linux` with `QUILL_LIB_DIR` set. |
 | `quill` | Safe wrapper: one exclusive `Quill` handle, `buffer_mut()` (BGRX32), `swap(Rect, Waveform)`. |
 | `nib-system` | Frontlight and battery (sysfs) and suspend (systemd-logind via `zbus`, `logind` feature), each behind a trait with fakes for the simulator. |
-| `nib-tablet` | Slint app. `simulator` feature (default) shows a desktop window; `device` feature drives the panel via quill. |
+| `nib-render` | Drawing nib's files, shared with the server (its web previews): the pixel format and rectangles (`pixel.rs`, `geom.rs`), strokes and the rasteriser (`ink.rs`), the `.ink` and notes formats (`notebook.rs`, `notes.rs`), previews (`preview.rs`) and, with the `documents` feature, PDF, EPUB and image pages through MuPDF (`document.rs`, `epub.rs`). No Slint except `Bgrx`'s target-pixel impl (`slint` feature). The sample documents tests use are in its `src/testdata`. |
+| `nib-tablet` | Slint app. `simulator` feature (default) shows a desktop window; `device` feature drives the panel via quill. It keeps nib-render's `geom`, `ink` and `pixel` at `crate::geom` and so on. |
 
 ## Pipeline (identical in simulator and on device)
 
@@ -59,7 +60,82 @@ A WSL that can't reach crates.io (some corporate networks) can build from crates
 builds offline from it. Vendor again after `Cargo.lock` changes (sync added `tokio-tungstenite`).
 
 `run-nib.sh` on the device stops xochitl, holds a wakelock, runs the app, and always restores xochitl.
-The log is written to `/home/root/nib/nib-tablet.log`.
+nib lives in `/data/nib` (`deploy.sh`'s default, see "Starting at boot"); the log is `/data/nib/nib-tablet.log`, the
+heartbeat `/data/nib/heartbeat.log` (kept to a megabyte or two: `/data` is 100 MB).
+
+### Starting at boot
+
+`boot.sh install` on the tablet makes nib start at every boot, in place of xochitl, and unlock the encrypted `/home`
+itself with its own passcode screen; `boot.sh remove` undoes it, `boot.sh status` says which. What it does, and why:
+
+- How `/home` is unlocked (read on the tablet, 2026-12-14): `keystore.service` sets up the key store (OP-TEE, PKCS#11,
+  guarded by the device passcode), then `homecryptor.service` (a shell script) runs `homekey load`, which waits on
+  `systemd-ask-password --keyname=userpin --id=homekey`. `pincode-rs login` checks a PIN read from stdin (one line:
+  without its newline the right PIN is refused) against the key store, and caches it in root's keyring for a few
+  seconds, but that doesn't release homekey's request. nib answers the request itself, as a systemd password agent
+  (`nib_system::answer_asks`: the `ask.*` file in `/run/systemd/ask-password` with `Id=homekey`, `+<digits>` sent to
+  its `Socket=`) once `login` said the PIN is right, retrying until the request is up; then the key loads, the disk is
+  mapped, `home.mount` mounts it. `cargo build -p nib-system --example answer-ask` builds the same answer as a tool.
+  xochitl runs before `/home` exists and pipes what its lock screen got to `pincode-rs`. `/data/passcode` holds only xochitl's
+  attempt counter and lock time.
+- So nib lives in `/data/nib`: `/data` is unencrypted, mounted early and kept by OS updates (they switch between the
+  `root_a` and `root_b` slots). The root filesystem has 42 MB free and is replaced by each update, so only the units go
+  there. `boot.sh install` copies the build from wherever it runs (e.g. an older install in `/home/root/nib`).
+- `nib.service` (wanted by `multi-user.target`) has no default dependencies: those would order it after units that
+  wait for `/home`. It starts after `data.mount`, D-Bus, logind, the display and `keystore.service`, makes
+  `/run/nib/screen`, then runs `/data/nib/run-nib.sh 0`. xochitl gets a drop-in (`xochitl.service.d/zz-nib.conf`, from
+  `xochitl-nib.conf`): ordered after nib, and skipped while `/run/nib/screen` exists. A skipped start isn't a failure,
+  so its vendor `OnFailure=emergency.target` never fires. `run-nib.sh` removes the flag before every start of xochitl,
+  `nib.service` removes it when it stops, and if `nib.service` fails, `OnFailure` starts xochitl.
+- The passcode screen (`unlock.rs`, `UnlockWindow` in `ui/passcode.slint`): nib sees `/home` isn't mounted, and before
+  anything else (everything it keeps is in `/home`) shows its mark, a box per digit and a number pad, in a small loop of
+  its own (taps only, a quality refresh per change). The last digit (the length comes from `pincode-rs query current`)
+  or Unlock hands the PIN to `pincode-rs login`; then "Unlocking…" until `/home` is mounted, and nib starts as usual,
+  once NetworkManager is up (it keeps its state in `/home`, so it starts after the unlock). The digits stay in Rust.
+  Wrong: "Try again", with a warning before the last try (`pincode-rs query remaining-pin-attempts`: multiple, single,
+  none). Too many wrong ones lock the key store, and only the PUK opens it, which xochitl asks for.
+- xochitl unlocks instead when no passcode is set, the key store is locked, `/home` doesn't mount within a minute of a
+  right passcode, or "Unlock with xochitl" is tapped: nib exits with 76, and `run-nib.sh` starts xochitl, waits for
+  `/home`, stops xochitl and starts nib.
+- Left at the passcode screen for 10 minutes, the tablet turns off (`systemctl poweroff`): the wakelock keeps it from
+  sleeping, and nothing else would. A long power press quits to xochitl, as everywhere.
+- `/etc` is an overlay whose changes live in `/var/volatile` (tmpfs) and vanish at reboot, so `boot.sh` writes the
+  units to the root filesystem's own `/etc`: remounted read-write for a moment, through a bind mount (the overlay
+  hides it), then read-only again. It writes the live `/etc` too. An OS update replaces the root filesystem and drops
+  them: xochitl is back, and `/data/nib/boot.sh install` puts them back.
+- The boot counter the bootloader uses to fall back to the other slot is reset by `rm-reset-boot-count.service` at
+  every clean shutdown, whether xochitl ran or not.
+- Ways back to xochitl: quitting nib (a long power press); `touch /data/nib/USE_XOCHITL` to skip nib at boot;
+  `systemctl stop nib.service`; `boot.sh remove`. A nib that dies at startup gives the panel back to xochitl;
+  one that crashes after running a minute or more is started again, up to 5 times. Shutting down or rebooting
+  (nib's own power-off included) doesn't start xochitl on the way.
+- Settings > Passcode (`passcode_ui.rs`) shows how many digits the passcode has and changes it: the current one, the
+  new one, the new one again, then `pincode-rs change --old <current>` with the new one on stdin, checked with a
+  `login` of the new one. It runs on a thread; the dialog says "Changing…". Setting a first passcode is xochitl's.
+  Simulator: `NIB_LOCKED=1 cargo run -p nib-tablet` shows the passcode screen first; the fake passcode is 1234.
+
+### Updates
+
+Once nib runs on the tablet and is signed in, new builds can come through the server instead of SSH:
+`build.sh`, then `scripts/tablet/publish.sh` to a server running with `NIB_DEV_UPDATES=1` (`docs/server.md`, "Tablet
+updates"), then Install under Settings > About.
+
+- `build.sh` names each build (`NIB_BUILD`: commit, `-dirty`, UTC time). nib-tablet has it compiled in
+  (`update::BUILD`), and the bundle has it in its `version` file, so About shows what runs and offers the server's
+  build when the names differ. A build not made by `build.sh` is a "Development build" and is always offered one.
+- Opening About asks the server (`update_ui.rs`). Install runs on a thread of its own (`update.rs`): it downloads the
+  bundle, checks its SHA-256 against what the server described, unpacks it into `.update/` beside the running files,
+  hard-links each file it replaces into `.previous/`, and renames the new files over the old ones, nib-tablet last.
+  Renaming works while the old binary runs, and a bundle that doesn't unpack whole changes nothing. The library
+  (`data/`) is never touched: a bundle may hold only plain names at its top level, none hidden.
+- Then "Installed. Restarting…" shows for 1.5 s, the event loop saves everything, and nib exits with 75. `run-nib.sh`
+  starts nib again rather than restoring xochitl. If the new build dies within a minute of that, `run-nib.sh` moves
+  `.previous/` back and starts the old build, so a broken build never needs SSH to undo.
+- The simulator checks for builds but doesn't install them.
+- The first update needs this `run-nib.sh` on the tablet (deploy once over SSH): an older one would restore xochitl
+  on exit 75 instead of restarting.
+- An install first deletes the last update's `.previous/`: three builds (about 25 MB each) don't fit in `/data` with
+  room to spare.
 
 ### Compiler settings
 
@@ -87,26 +163,26 @@ The log is written to `/home/root/nib/nib-tablet.log`.
 
 The UI is an app-of-apps shell called nib; its mark is a small triangle rotated 20° (`brand.slint`).
 The chrome is monochrome so it stays crisp in fast refreshes. Colour is used only for the mark and for ink.
-The layout is tight and nearly square-cornered. The font is Inter (`ui/fonts/`, SIL OFL), embedded in the binary.
+The layout is spacious and softly rounded (AGENTS.md rules 5 and 6). The font is Inter (`ui/fonts/`, SIL OFL), embedded in the binary.
 The e-ink design rules are in `AGENTS.md`.
 
 | File | What it holds |
 | --- | --- |
 | `theme.slint` | Design tokens (`Theme`), ink `Palette`, the `Entry` / `FileEntry` structs, the `Page` enum |
 | `icons.slint` | `Icon`: stroked 24×24 line icons, picked by name. Mostly Heroicons outline v2.2.0 (MIT, notice in the file; round caps, stroke 1.5 of 24 scaled with the icon); the pen tools, page styles and shift keys are nib's own on the same grid |
-| `widgets.slint` | `IconButton`, `TextButton`, `Card` (outline plus hard offset shadow), `ListRow`, `LevelBar`, `Toggle`, `BatteryGlyph` |
+| `widgets.slint` | `IconButton`, `TextButton`, `Card` (rounded, 2 px ink outline, no shadow), `ListRow`, `LevelBar`, `Toggle`, `BatteryGlyph` |
 | `statusbar.slint` | Left: menu and wordmark, which open the sidebar. Centre: clock. Right: Wi-Fi and battery, which open quick actions |
 | `quick.slint` | Quick actions pull-down, narrow and stacked: a 3×2 grid of icon-only tiles (Home, Wi-Fi → Settings > Wi-Fi, Settings, Sleep, full Refresh, Rotate), the frontlight bar, then one line each for battery and Wi-Fi |
-| `sidebar.slint` | Left drawer: Home, My files, Quick sheet; pinned apps; views (Recent, Starred, tags, Trash); Settings |
+| `sidebar.slint` | Left drawer: Home, My files, Quick sheet; views (Recent, Trash); Settings |
 | `home.slint` | Date header, a sideways-scrolling row of app tiles, and the file explorer (grid or list) |
 | `files.slint` | `FileBrowser` (thumbnail grid or list, scrolls vertically; pick marks while selecting) and `FilesPage` (header for browsing, selecting and the Trash; the action bar) |
 | `manage.slint` | File management: the `Dropdown` (+ and sort menus), `NameDialog` (new folder, rename; on-screen keyboard), `MovePicker`, `ConfirmDialog`, `ActionBar` |
-| `settings.slint` | Two panes: categories on the left, details on the right. Wi-Fi, display and light, battery, file types, Sync & account and About have content |
+| `settings.slint` | Two panes: categories on the left, details on the right. Every category is live; Storage (`storage_ui.rs`) shows the disk's free space (`nib_system::disk_space`), the library by file type, and empties the Trash. No control does nothing: rows without one only tell |
 | `account.slint` | Settings > Sync & account (`AccountPane`: signed out, waiting, the code with its QR code, signed in) and the server address dialog (`AccountServer`) |
 | `apps/notebook/notebook.slint` | The notebook app: its state in the `NotebookUi` global, the page as the shell places it (`NotebookApp`), and its template picker (`NotebookOverlays`). The page is a full-screen sheet with ruled lines for the Ruled template. Tools are a one-cell strip in the top right. Collapsed, it is three cells: the current tool and colour, the move toggle, and the current layer's number (which opens the layer flyout). Open, its cells are: collapse, move, layer, brush, size, colour, eraser and exit. Layer, brush, size and colour open a flyout joined to the left of their cell. The brush flyout also has Select strokes and Select area. The size flyout has three presets and a button for the size dialog (log slider 5–5000 %, − / +, number pad). Exposes the canvas geometry and the two ink holes |
 | `apps/notebook/reader.slint` | Reader menu for a document: two thin bars on the screen edges (top: Home, title; bottom: ‹ N / M ›, Aa, pen, sliders), the dropups above the bottom bar's buttons (go to page, font size, the progress line) and the font-size warning |
 | `apps/notebook/templates.slint` | The "New notebook" picker: Blank (A4), Ruled (A4, 8 mm) and Infinite |
-| `data.slint` | `Shell` global: launcher tiles, pinned items and views; file lists filled from the library; the file types and + menu kinds the apps register |
+| `data.slint` | `Shell` global: launcher tiles (filled from the registered apps, then Files and Settings) and views; file lists filled from the library; the file types and + menu kinds the apps register |
 | `app.slint` | `AppWindow`: page routing (`open(Entry)`, `open-file(FileEntry)`; files and app tiles go to Rust as `launch-file` / `launch-app`), each app's page and overlays, sleep screen |
 
 - Shell pages (home, files, settings) have the status bar. Apps (notebook, placeholders) are full screen.
@@ -149,9 +225,52 @@ To add one: write `src/apps/<id>/mod.rs` with its `APP` and `App`, add it to `AP
 `ui/apps/<id>/<id>.slint` with its global and page component, place it in `app.slint` and export its global;
 give its launcher tile in `data.slint` `kind: "app"` and the app's id.
 
-The notebook (`src/apps/notebook/`): `file.rs` (the `.ink` format), `run.rs` (the running app),
-`reader.rs` / `book.rs` / `epub.rs` (documents) and `notes.rs` (notes on a document). The ink layer itself
-(`drawing.rs`, `ink.rs`) is the shell's: the notebook loads it, saves it and hands it the pen.
+The notebook (`src/apps/notebook/`): `file.rs` (notebooks in the library; the `.ink` format is nib-render's
+`notebook.rs`), `run.rs` (the running app), `reader.rs` / `book.rs` (documents; pages and covers are drawn by
+nib-render's `document.rs`) and `notes.rs` (notes on a document; the format is nib-render's `notes.rs`). The ink
+layer itself (`drawing.rs`, nib-render's `ink.rs`) is the shell's: the notebook loads it, saves it and hands it the pen.
+
+The Outline app (`src/apps/outline/`, `ui/apps/outline/`): an Outline wiki, through the nib server (see "Outline" in
+`docs/server.md`), with no files of its own. One field searches (Outline's search) or asks (a model on the server
+looks the answer up in the notes; it streams in, brought up to date at most every 0.7 s, with the step it is on as
+the subtitle and the documents it read listed under it). Asking again from an answer is a follow-up. Home lists the
+collections, a collection its documents (indented as they nest), and a document is laid out from the server's
+blocks, with the documents it links to under it. Every page is a `Screen` on a stack: Back puts the last one back
+as it was, scrolled where it was (`OutlineUi.scroll`); one that hadn't loaded loads again. Requests from the UI wait
+for `frame`, which has the server (`AppCx::cloud`). Screenshots: `08a`-`08g`, staged by `apps::outline::stage`.
+
+Its field takes handwriting (`apps/outline/handwriting.rs`): with the ink layer's canvas empty on this page, the app
+draws pen strokes inside the field straight into the panel with the fast waveform, and 0.9 s after the pen lifts
+sends them to the server (`POST /handwriting`: MyScript or a model, see `docs/server.md`). The text read is added to
+the field and the strokes it read are cleared by composing the UI back over them (`Drawing::compose`, one quality
+refresh); strokes written meanwhile wait for the next reading. The placeholder steps aside at the first touch
+(`OutlineUi.inking`). A finger on the field brings the keyboard, for corrections.
+
+The Maps app (`src/apps/map/`, `ui/apps/map/`): story maps (`.map`, in the + menu; the launcher tile opens the most
+recent one), drawn like an old atlas, black on white. The pen paints with the brush picked in the strip's flyout:
+Land and Sea (the coast follows, ragged, with ripple lines out to sea, and the open sea beyond them stippled
+so it never looks like land), Rough coast (frays the coast into inlets, spits and islets: `Map::weather`), Mountains, Hills, Forest, Swamp and Grass
+(scattered over the land under the brush, each symbol filled white so the ones in front hide the ones behind),
+City, Town, Castle, Ruins and Tower (stamped where the pen touches), Clear (takes symbols away), and the Pen
+(rivers, roads and names, on the shell's ink layer). The size cell cycles three sizes; for the scattered symbols it is also how thickly they fill (a few
+trees with the small brush, thick forest with the large one: `DENSITY`). The eraser cell, and the
+pen's eraser end, do the opposite of the brush: Sea for Land (and Land for Sea), smoothing for Rough coast, Clear for any symbol, erasing ink
+for the Pen. A map has no edges: land is kept in 64-cell chunks wherever it is painted (`Map::bounds` finds it for
+the file card). With the Move cell on a finger drags the map (`Surface::Scroll`, the shell's fast frames, a flash
+when it lets go), and the zoom cell (showing the level) picks 25, 50, 100 or 200 % about the middle of the screen,
+reloading the ink at that scale (`Drawing::load_scaled`, endless) and flashing the page. The format and the drawing
+are nib-render's `map.rs` (version 2; version 1 files, the old fixed-size maps, are read). The map is drawn in
+256 px tiles at the zoom, kept (up to 160) until something on them changes, so a drag draws only the tiles coming
+into view; the tiles in view are copied into a canvas-sized buffer shown as 72 px bands. While the pen paints, each
+loop turn draws what changed as a sketch (the coast and symbol outlines, no ripples or shading) into the frame Slint
+drew and sends it out fast. On pen-up it dries: its tiles drawn again in full, its bands replaced, and Slint's
+redraw of them sent as one flashing refresh of the area that changed (`AppCx::flash`), which clears the fast
+frames' ghosts. On the strip, the pen is a finger.
+Synced maps are exported as PNGs from the web UI ("Exporting maps" in `docs/server.md`).
+Screenshots: `24a`-`24d`.
+
+The ink layer is shared: `Drawing::owner` names the app whose ink is loaded, and an app saves or keeps ink only
+if it is its own (the notebook and the map each load theirs on open).
 
 ## Library (files on disk)
 
@@ -170,7 +289,7 @@ The notebook (`src/apps/notebook/`): `file.rs` (the `.ink` format), `run.rs` (th
   as one layer; version 1 files (`NIB\x01`, no template byte) load as Blank. Thumbnails show visible layers only. Files are written to a temporary file and then renamed into place.
 - Saves happen once the pen is up and the ink has dried, and also when switching notebooks, leaving the
   notebook page, sleeping or quitting. Thumbnails and lists refresh when you leave the notebook page.
-- Sidebar "Quick sheet" and pinned notebooks open `<name>.ink` in the root folder. The file is only created once it has ink.
+- Sidebar "Quick sheet" opens `<name>.ink` in the root folder. The file is only created once it has ink.
 
 ## File management
 
@@ -200,8 +319,10 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
 - Blank and Ruled pages are A4 (height = width × √2), and scroll vertically, stopping at the bottom. Infinite pans in every direction,
   including up and left of where it started (negative coordinates; thumbnails shift that ink into view).
 
-## Reader mode (PDF, EPUB)
+## Reader mode (PDF, EPUB, images)
 
+- Images (PNG, JPEG, GIF, BMP, TIFF) are documents too: MuPDF opens a picture as one page, fitted and centred like
+  a PDF's, and it can be annotated the same way (its notes in `<file>.nib`).
 - A document opens in the notebook page with `reader` set (`src/apps/notebook/`: `reader.rs`, `book.rs`,
   `notes.rs`; UI in `ui/apps/notebook/`: `notebook.slint` and `reader.slint`). Pages flip; nothing scrolls.
 - Reading: the strip is hidden and the pen does nothing. A tap on the left third goes back, the right third
@@ -225,7 +346,8 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   then per stroke `u32` page, `[r, g, b, layer]` (bit 7: highlighter), `u32` point count and `(f32 x, f32 y, f32 radius)` points.
   Ink is saved as for notebooks and before every page turn; the page and font size on leaving.
 - An EPUB's page breaks move with the font size, so a book with notes asks before changing it (once per opening).
-- Previews in the file browser (the notebook's `preview`, `book::thumbnail`, rendered by `previews.rs`): an EPUB's cover image (`epub.rs`
+- Previews in the file browser (the notebook's `preview`, `book::thumbnail`, rendered by `previews.rs`; the drawing
+  is nib-render's `preview.rs` and `document.rs`, which the server's web previews use too): an EPUB's cover image (nib-render's `epub.rs`
   reads the zip and the OPF: `properties="cover-image"`, else `<meta name="cover">`, else an image named cover),
   else its first page; a PDF's current page (from its notes). They render on a thread of their own, a batch at
   a time; the card shows the type's icon until its preview arrives, then the lists refill once. Kept in memory
@@ -261,7 +383,7 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
 - Default colour is black. Brushes: ballpoint, fineliner, marker, pencil, calligraphy, highlighter and Ask (below). Calligraphy is a
   chisel nib at 45°: its width follows the direction of travel (smoothed), not pressure.
 - The highlighter is a translucent tint, not ink: each stroke is rasterised as one coverage mask and multiplies
-  what is under it by its colour lightened to 50 % (`HIGHLIGHT_ALPHA` in `ink.rs`), so text under it stays black and
+  what is under it by its colour lightened to 50 % (`HIGHLIGHT_ALPHA` in nib-render's `ink.rs`), so text under it stays black and
   a stroke never darkens where it crosses itself (two strokes do). Wet, it is a black 1-in-4 stipple (a light tint
   would be white in the 1-bit fast refresh); it dries to the tint. Live ink only ever adds its newest segment
   (the stipple is on a fixed grid, so drawing it twice is harmless); anything that redraws existing ink
@@ -312,15 +434,32 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
   every 30 s, and the cable is checked every 2 s.
 - Power key: short press = sleep/wake, hold 2 s = quit. The Sleep quick action does the same as a short press.
   Simulator: P = power key.
+- Waking asks for the device passcode again, when one is set (`wake_lock.rs`, `LockUi`): the passcode page over
+  everything, set under the sleep screen so nothing that was open shows first. `pincode-rs login` checks it on a
+  thread (wrong ones count against the key store's tries, as at boot). While locked no pen reaches the apps and the
+  quick-actions dropdown doesn't open; power still sleeps, and holding it quits to xochitl, the way out once the tries
+  are used up (it asks for the PUK).
 - Sleep: draw the sleep screen, full refresh, frontlight off, then logind `Suspend` once the e-paper
   power chip allows it (blocks until `PrepareForSleep(false)`), then restore the light and do a full refresh.
   The chip (`g2194-regulator`, i2c `1-0048`) keeps VPDD up for 30 s after every refresh and fails a suspend
   until then ("Can't suspend, vpdd timer running", -EAGAIN). logind still reports a wake-up, so nib checks
   `/sys/power/suspend_stats/success` to tell a refused suspend from a real one, waits for the chip's
-  `vpdd_timeout_ms` to reach 0, and retries (up to 5 times). Nothing is drawn while asleep, since that would
+  `vpdd_timeout_ms` to reach 0, and retries (below). Nothing is drawn while asleep, since that would
   restart the chip's timer. The power key wakes at any point. Going through logind
   runs reMarkable's systemd sleep hooks: the sleep wake sources are power key, cover, charger and RTC
   (not pen/touch); they also force charger mode and swallow the waking power press.
+- Refused suspends are retried every 2 s, five times, then every minute for as long as it takes: never given up,
+  since awake behind the sleep screen the battery runs down.
+- Auto-sleep: with nothing touched (pen, finger or power key) for the time picked in Settings > Sleep & power
+  (5, 10, 15, 30 or 60 minutes, or never; 15 until changed; `power.sleep-minutes` in the library's `.settings`,
+  0 = never), nib falls asleep as if power had been pressed (`Sleep::idle_due`, `event_loop.rs`).
+- Low battery (`sleep.rs`): on battery at 4% or less (`OFF_PERCENT`), nib turns the tablet off. Awake, the battery is
+  checked every minute and two empty readings in a row turn it off. Asleep nothing runs, so each suspend sets a wake-up
+  alarm (a timerfd on `CLOCK_BOOTTIME_ALARM`, which the kernel puts on the RTC, a sleep wake source): in 6 h, or 1 h
+  at 15% or less. Woken by it (`SuspendOutcome::Alarm`), nib reads the battery (twice, 2 s apart, if it looks empty),
+  then turns off or suspends again, drawing nothing and leaving the light off. Turning off saves every app, draws
+  "The battery is empty" with a full refresh (it stays on the glass with the power off), waits 3 s for it to finish,
+  then calls logind `PowerOff` and waits to be stopped. The simulator can't power off and quits instead.
 - Wi-Fi (`nib-system` `NmWifi`, UI glue in `wifi_ui.rs`, state in the `Net` global): radio toggle, scan, networks in range
   (signal, lock, saved), join with a password typed on the on-screen keyboard (`keyboard.slint`), disconnect and forget.
   Saved connections are NetworkManager's, shared with xochitl. A new network that fails to join is deleted again, and
@@ -362,11 +501,18 @@ UI side: `library_ui.rs`, `manage.slint`, `files.slint`; state in the `Shell` gl
 
 - Pressure curve: real writing pressure sits around 0.03–0.35, so strokes stay thin.
 - Notebooks have one page each.
-- Reader: the home screen's Reader tile is still a placeholder (documents open from the file browser).
   Previews aren't kept on disk, so they render again after a restart.
 - Sync & account has only run in the simulator and the screenshots; sync itself only in the e2e tests (`nib-e2e`).
 - Wi-Fi join, disconnect and forget have only run against the fake; state and the network list are checked on
   the device (2026-12-10).
+- Updates (Settings > About): one installed on the tablet through a dev server (2026-12-14); the roll-back in
+  `run-nib.sh` hasn't been needed yet.
+- Starting at boot (nib in `/data`, its own passcode screen). Checked (2026-12-14): the boot order (nib before `/home`, xochitl skipped), the passcode screen, and
+  handing over to xochitl and back. `pincode-rs login` and `change` were checked by hand with a known passcode (the PIN
+  needs its newline; `change --old <old>` takes the new one on stdin), and answering homekey's request by hand released it. Unlocked by nib itself at boot (dummy passcode, 2026-12-14). Not yet: the passcode after waking.
+- Power: the wake-up alarm and turning off are untested on the tablet: that the alarm really wakes it from
+  suspend (and that reMarkable's sleep hooks don't mind), that `PowerOff` from nib leaves the battery-empty screen
+  up, and how much an alarm wake costs.
 - Sleep: the early wake-up (refused suspend) is diagnosed from the device journal (2026-12-10); the fix (wait for
   the chip, retry) has not run on the device yet. Check too that xochitl does not come back after resume.
 - Panel orientation versus Slint's coordinate system; whether a `RenderingRotation` is needed.

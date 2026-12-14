@@ -271,12 +271,14 @@ impl App for NotebookApp {
         reset_tools(&ui);
         check_ask(cx);
         ui.set_title(title(&path).into());
-        if self.open_path() == Some(path.as_str()) {
+        // Still loaded, unless another app has had the ink layer since.
+        if self.open_path() == Some(path.as_str()) && cx.ink.owner() == super::APP.id {
             return;
         }
         self.save(cx, true);
         self.ask.reset(cx);
         if is_document(&path) { self.open_document(cx, path) } else { self.open_notebook(cx, path) }
+        cx.ink.set_owner(super::APP.id);
     }
 
     /// Layer panel actions and reader requests, and the new layer list into
@@ -307,6 +309,11 @@ impl App for NotebookApp {
     /// it, or right away with `force`. For a document, ink is saved as soon
     /// as it changes and the page position only with `force`.
     fn save(&mut self, cx: &mut AppCx, force: bool) {
+        // The ink layer holds another app's ink: this file's was saved
+        // when that app took it.
+        if cx.ink.owner() != super::APP.id {
+            return;
+        }
         let origin = cx.host.canvas_origin();
         let lib = cx.host.library.library();
         match &mut self.open {
@@ -364,7 +371,9 @@ impl App for NotebookApp {
         }
     }
 
-    fn pen(&mut self, cx: &mut AppCx, event: InputEvent) {
+    /// The notebook takes every pen touch: on its chrome, the ink layer
+    /// leaves it alone (`ink-hole-*`).
+    fn pen(&mut self, cx: &mut AppCx, event: InputEvent) -> bool {
         let tip = tip(cx.ui());
         match event {
             InputEvent::PenDown { x, y, pressure, eraser } => {
@@ -385,6 +394,7 @@ impl App for NotebookApp {
             }
             _ => {}
         }
+        true
     }
 
     /// Fingers on the page are palms unless the move tool is on: they neither

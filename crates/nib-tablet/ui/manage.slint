@@ -12,20 +12,20 @@ import { Keyboard } from "keyboard.slint";
 export component Dropdown inherits Card {
     in property <[MenuItem]> items;
     callback picked(string);
-    width: 240px;
-    height: root.items.length * Theme.row + 2 * 4px;
+    width: 264px;
+    height: root.items.length * Theme.row + 2 * 8px;
     for item[i] in root.items: Rectangle {
-        y: 4px + i * Theme.row;
+        y: 8px + i * Theme.row;
         height: Theme.row;
         HorizontalLayout {
-            padding-left: Theme.pad;
-            padding-right: Theme.pad;
-            spacing: 12px;
+            padding-left: 22px;
+            padding-right: 22px;
+            spacing: 16px;
             VerticalLayout { alignment: center; Icon { name: item.icon; size: 22px; } }
             Text { text: item.label; font-size: Theme.font-body; vertical-alignment: center; horizontal-stretch: 1; }
             if item.checked: VerticalLayout { alignment: center; Icon { name: "check"; size: 20px; } }
         }
-        if i > 0: Rectangle { y: 0; x: Theme.pad; width: parent.width - 2 * Theme.pad; height: 1px; background: Theme.line; }
+        if i > 0: Rectangle { y: 0; x: 22px; width: parent.width - 44px; height: 1px; background: Theme.line; }
         TouchArea { clicked => { root.picked(item.id); } }
     }
 }
@@ -38,7 +38,7 @@ export component NameDialog inherits Card {
 
     layout := VerticalLayout {
         padding: Theme.pad;
-        spacing: 10px;
+        spacing: Theme.gap;
         Text {
             text: Shell.name-mode == "rename" ? "Rename" : "New folder";
             font-size: Theme.font-title;
@@ -51,10 +51,11 @@ export component NameDialog inherits Card {
         if Shell.name-error != "": Text { text: Shell.name-error; font-size: Theme.font-small; color: Theme.danger; }
         Keyboard { key(k) => { Shell.name-key(k); } }
         HorizontalLayout {
-            spacing: 10px;
+            spacing: 12px;
             alignment: end;
             TextButton { text: "Cancel"; clicked => { Shell.name-mode = ""; } }
             TextButton {
+                primary: true;
                 text: Shell.name-mode == "rename" ? "Rename" : "Create";
                 icon: Shell.name-mode == "rename" ? "rename" : "folder-plus";
                 clicked => { Shell.name-done(); }
@@ -77,7 +78,7 @@ export component MovePicker inherits Card {
         padding: Theme.pad;
         spacing: 0;
         head := VerticalLayout {
-            spacing: 6px;
+            spacing: 10px;
             padding-bottom: Theme.gap;
             Text {
                 text: "Move " + Shell.selected-count + (Shell.selected-count == 1 ? " item" : " items");
@@ -94,7 +95,8 @@ export component MovePicker inherits Card {
                         Shell.move-browse("..");
                     }
                 }
-                Icon { y: (Theme.control - 22px) / 2; name: "folder"; size: 22px; }
+                VerticalLayout { alignment: center; Icon { name: "folder"; size: 24px; } }
+                Rectangle { width: 4px; }
                 Text {
                     text: Shell.move-path == "" ? "My files" : Shell.move-path;
                     font-size: Theme.font-large;
@@ -103,7 +105,7 @@ export component MovePicker inherits Card {
                     overflow: elide;
                 }
             }
-            Rectangle { height: Theme.stroke; background: Theme.ink; }
+            Rectangle { height: 1px; background: Theme.line; }
         }
         Rectangle {
             height: root.list-h;
@@ -127,14 +129,14 @@ export component MovePicker inherits Card {
             }
         }
         foot := VerticalLayout {
-            spacing: 8px;
+            spacing: 12px;
             padding-top: Theme.gap;
             if Shell.move-error != "": Text { text: Shell.move-error; font-size: Theme.font-small; color: Theme.danger; wrap: word-wrap; }
             HorizontalLayout {
-                spacing: 10px;
+                spacing: 12px;
                 alignment: end;
                 TextButton { text: "Cancel"; clicked => { Shell.move-open = false; } }
-                TextButton { text: "Move here"; icon: "move-to"; clicked => { Shell.move-here(); } }
+                TextButton { text: "Move here"; icon: "move-to"; primary: true; clicked => { Shell.move-here(); } }
             }
         }
     }
@@ -147,18 +149,19 @@ export component ConfirmDialog inherits Card {
     in property <string> action;
     callback confirm();
     callback cancel();
-    width: 460px;
+    width: 500px;
     height: body.preferred-height;
     body := VerticalLayout {
         padding: Theme.pad;
         spacing: Theme.gap;
         Text { text: root.title; font-size: Theme.font-large; font-weight: 800; }
         Text { text: root.text; font-size: Theme.font-body; wrap: word-wrap; }
+        Rectangle { height: 4px; }
         HorizontalLayout {
             alignment: end;
             spacing: Theme.gap;
             TextButton { text: "Cancel"; clicked => { root.cancel(); } }
-            TextButton { text: root.action; icon: "trash"; clicked => { root.confirm(); } }
+            TextButton { text: root.action; icon: "trash"; primary: true; clicked => { root.confirm(); } }
         }
     }
 }
@@ -197,11 +200,11 @@ component Action inherits Rectangle {
 /// The selection's actions, on the bottom edge while selecting.
 export component ActionBar inherits Rectangle {
     callback delete-forever();
-    height: Theme.control + Theme.stroke;
+    height: Theme.control + Theme.gap;
     background: Theme.paper;
-    Rectangle { y: 0; height: Theme.stroke; background: Theme.ink; }
+    Rectangle { y: 0; height: 1px; background: Theme.line; }
     HorizontalLayout {
-        y: Theme.stroke;
+        y: Theme.gap / 2;
         height: Theme.control;
         if Shell.view != "trash": Action {
             horizontal-stretch: 1;

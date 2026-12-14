@@ -75,6 +75,11 @@ impl Library {
         Ok(Self { root })
     }
 
+    /// The library's folder on disk.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Resolve a library path, refusing anything that would leave the root.
     pub fn resolve(&self, rel: &str) -> io::Result<PathBuf> {
         let mut out = self.root.clone();
@@ -221,6 +226,11 @@ pub mod tests {
         fs::write(lib.root.join("manual.pdf.nib"), b"sidecar").unwrap();
         lib.write_atomic("Notebook 1.ink", b"a").unwrap();
         lib.write_atomic("Work/Notebook 1.ink", b"abc").unwrap();
+        // Files written back to back can share a timestamp: age the others so the order is certain.
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for older in ["manual.pdf", "Notebook 1.ink"] {
+            fs::File::options().write(true).open(lib.root.join(older)).unwrap().set_modified(past).unwrap();
+        }
 
         let root = lib.list("").unwrap();
         let names: Vec<_> = root.iter().map(|i| (i.name.as_str(), i.kind)).collect();

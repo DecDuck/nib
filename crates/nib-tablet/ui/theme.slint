@@ -10,25 +10,45 @@ export global Theme {
     out property <color> brand: #d84315;
     out property <color> danger: #d32f2f;
 
-    // Tight and square: small radii, compact spacing (see AGENTS.md).
-    out property <length> radius: 4px;
-    out property <length> radius-small: 2px;
+    // Spacious and softly rounded (see AGENTS.md): generous margins, room
+    // between groups, corners rounded but never pills.
+    /// Floating panels: dialogs, dropdowns, the quick actions, the strip.
+    out property <length> radius-large: 16px;
+    /// Buttons, tiles, fields, thumbnails.
+    out property <length> radius: 12px;
+    /// Small parts: keys, check boxes, badges, toggles' knobs.
+    out property <length> radius-small: 8px;
+    /// Page margins and the padding inside panels.
+    out property <length> pad: 28px;
+    /// Between things in a group.
+    out property <length> gap: 16px;
+    /// Between groups (a section and the next).
+    out property <length> section: 36px;
+    out property <length> stroke: 2px;
+    /// Thin outlines: thumbnails, cards in a grid.
+    out property <length> hairline: 1px;
+    out property <length> status-height: 60px;
+    /// Square touch target for buttons (about 8 mm on the panel).
+    out property <length> control: 52px;
+    /// List row height without / with a detail line.
+    out property <length> row: 60px;
+    out property <length> row-detail: 76px;
+
+    out property <length> font-small: 15px;
+    out property <length> font-body: 18px;
+    out property <length> font-large: 22px;
+    out property <length> font-title: 36px;
+}
+
+/// Chrome over an app's page (the notebook's strip and flyouts, the reader's
+/// bars and dropups): kept compact, so it covers as little of the page as it
+/// can. Rounded like the rest (`Theme.radius*`).
+export global Compact {
+    out property <length> control: 44px;
     out property <length> pad: 16px;
     out property <length> gap: 10px;
-    out property <length> stroke: 2px;
-    out property <length> status-height: 48px;
-    /// Square touch target for icon buttons (about 7 mm on the panel).
-    out property <length> control: 44px;
-    /// List row height without / with a detail line.
     out property <length> row: 48px;
     out property <length> row-detail: 58px;
-    /// Hard offset shadow under floating panels (no blur: crisp on e-ink).
-    out property <length> shadow: 4px;
-
-    out property <length> font-small: 14px;
-    out property <length> font-body: 17px;
-    out property <length> font-large: 21px;
-    out property <length> font-title: 28px;
 }
 
 export global Palette {

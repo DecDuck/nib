@@ -2,7 +2,7 @@
 # Copy a build from scripts/tablet/build.sh to the tablet and optionally run it.
 # Usage: deploy.sh [--run SECONDS]
 # Env: RMPP_HOST (default root@10.11.99.1), DIST (default target/tablet-dist),
-#      SSH (default ssh), RMPP_DIR (default /home/root/nib),
+#      SSH (default ssh), RMPP_DIR (default /data/nib, where boot.sh installs),
 #      CHUNK (bytes per upload chunk, default 262144), RETRIES (per chunk, default 5)
 #
 # Each file is gzip-compressed, split into chunks, and the chunks are streamed
@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HOST=${RMPP_HOST:-root@10.11.99.1}
 DIST=${DIST:-${CARGO_TARGET_DIR:-$ROOT/target}/tablet-dist}
-REMOTE=${RMPP_DIR:-/home/root/nib}
+REMOTE=${RMPP_DIR:-/data/nib}
 SSH=${SSH:-ssh}
 CHUNK=${CHUNK:-262144}
 RETRIES=${RETRIES:-5}
@@ -59,7 +59,9 @@ upload() {
 }
 
 remote "mkdir -p $REMOTE"
-for f in nib-tablet libquill.so run-nib.sh; do
+for f in nib-tablet libquill.so run-nib.sh boot.sh nib.service xochitl-nib.conf version; do
+    # The build's name (build.sh), and starting at boot: from newer builds only.
+    case $f in version | boot.sh | nib.service | xochitl-nib.conf) [ -f "$DIST/$f" ] || continue ;; esac
     [ -f "$DIST/$f" ] || { echo "missing $DIST/$f; run build.sh first" >&2; exit 1; }
     want=$(sha "$DIST/$f")
     have=$(remote "sha256sum $REMOTE/$f 2>/dev/null | cut -d' ' -f1" || true)

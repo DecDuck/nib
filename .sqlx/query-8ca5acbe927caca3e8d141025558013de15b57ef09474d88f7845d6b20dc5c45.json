@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select substring(data from 1 for $3) from sync_blobs where user_id = $1 and hash = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "substring",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8ca5acbe927caca3e8d141025558013de15b57ef09474d88f7845d6b20dc5c45"
+}

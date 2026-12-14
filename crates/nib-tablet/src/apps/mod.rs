@@ -20,16 +20,19 @@ use crate::app::{AppWindow, UiHost};
 use crate::calls::Cloud;
 use crate::display::InputEvent;
 use crate::drawing::{Drawing, Update};
+use crate::geom::DirtyRect;
 use crate::library_ui::LibraryUi;
 use crate::pixel::Bgrx;
 use crate::previews::Preview;
 use crate::store::{Item, Library};
 use crate::touch::Surface;
 
+pub mod map;
 pub mod notebook;
+pub mod outline;
 
 /// Every app, in the order its file types and + menu entries are listed.
-pub static APPS: &[&AppDef] = &[&notebook::APP];
+pub static APPS: &[&AppDef] = &[&notebook::APP, &map::APP, &outline::APP];
 
 /// One extension an app opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +90,8 @@ pub struct AppDef {
     /// Its page in the UI (`AppWindow.app`) and its files' `FileEntry.app`.
     pub id: &'static str,
     pub name: &'static str,
+    /// Its launcher tile's icon (`ui/icons.slint`).
+    pub icon: &'static str,
     pub file_types: &'static [FileType],
     pub new_kinds: &'static [NewKind],
     /// The card preview of `item`, one of this app's files. Called whenever
@@ -133,6 +138,7 @@ pub struct AppCx<'a> {
     pub stride: usize,
     pub updates: &'a mut Vec<Update>,
     pub(crate) turned: &'a mut Option<bool>,
+    pub(crate) flash: &'a mut Option<(DirtyRect, DirtyRect)>,
 }
 
 impl<'a> AppCx<'a> {
@@ -157,6 +163,15 @@ impl<'a> AppCx<'a> {
     /// in progress, and with `flash` clear ghosting with a full refresh.
     pub fn page_turned(&mut self, flash: bool) {
         *self.turned = Some(self.turned.unwrap_or(false) || flash);
+    }
+
+    /// The UI's next redraw inside `covers` (panel pixels) goes out as one
+    /// flashing refresh of `area`, which clears the ghosting fast frames
+    /// left there: what changed under them is `area`, so the rest of
+    /// `covers` is the same on the glass and needs no refresh.
+    pub fn flash(&mut self, area: DirtyRect, covers: DirtyRect) {
+        let (a, c) = self.flash.unwrap_or_default();
+        *self.flash = Some((a.union(area), c.union(covers)));
     }
 }
 
@@ -188,8 +203,12 @@ pub trait App {
     /// showing). If the app has it loaded, it reads it again next time.
     fn changed_on_disk(&mut self, _path: &str) {}
 
-    /// Pen input while the page shows (pen down, move, up).
-    fn pen(&mut self, _cx: &mut AppCx, _event: InputEvent) {}
+    /// Pen input while the page shows (pen down, move, up). True if the app
+    /// used it. A pen down it doesn't use makes the pen a finger until it
+    /// lifts, so it taps buttons and scrolls lists.
+    fn pen(&mut self, _cx: &mut AppCx, _event: InputEvent) -> bool {
+        false
+    }
 
     /// What a finger landing at panel (`x`, `y`) touches: the UI (the
     /// default), the page to scroll, or nothing (a palm).

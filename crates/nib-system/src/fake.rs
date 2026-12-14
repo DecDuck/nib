@@ -44,15 +44,20 @@ impl Battery for FakeBattery {
     }
 }
 
-/// Never really sleeps: the app shows its sleep screen until power is pressed again.
+/// Never really sleeps (the app shows its sleep screen until power is
+/// pressed again) and can't power off (the app quits instead).
 #[derive(Debug, Default)]
 pub struct FakePower {
     pub suspends: u32,
 }
 
 impl Power for FakePower {
-    fn suspend(&mut self) -> io::Result<SuspendOutcome> {
+    fn suspend(&mut self, _alarm: Option<std::time::Duration>) -> io::Result<SuspendOutcome> {
         self.suspends += 1;
         Ok(SuspendOutcome::StayAsleep)
+    }
+
+    fn power_off(&mut self) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "the simulator can't power off"))
     }
 }

@@ -2,11 +2,23 @@
 // sidebar), clock in the middle, status cluster on the right (opens the
 // quick-actions dropdown). Nothing inverts while those are open: the open
 // panel is the state (AGENTS.md rule 2).
+//
+// Every glyph is one size (`Bar.icon`) with the icons' stroke, on one centre
+// line; the battery is drawn at the icons' height, so the cluster reads as a
+// set. Text is light beside them: the clock bold, the percentage regular.
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 import { Wordmark } from "brand.slint";
 import { BatteryGlyph } from "widgets.slint";
 import { Net } from "data.slint";
+
+global Bar {
+    out property <length> icon: 20px;
+    /// Heroicons' 1.5 on 24, at `icon`.
+    out property <length> stroke: 1.25px;
+    /// Between glyphs in a cluster.
+    out property <length> gap: 14px;
+}
 
 export component StatusBar inherits Rectangle {
     in property <string> time;
@@ -18,46 +30,50 @@ export component StatusBar inherits Rectangle {
     background: Theme.paper;
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: Theme.pad;
+        padding-right: Theme.pad;
+        // Left: the whole cluster is one 52 px-tall target.
         Rectangle {
-            width: 130px;
-            HorizontalLayout {
-                padding-left: 8px;
-                spacing: 10px;
-                VerticalLayout {
-                    alignment: center;
-                    Icon { name: "menu"; size: 20px; }
-                }
-                Wordmark { size: 24px; }
+            width: left.preferred-width + Bar.gap;
+            left := HorizontalLayout {
+                alignment: start;
+                spacing: Bar.gap;
+                VerticalLayout { alignment: center; Icon { name: "menu"; size: Bar.icon; } }
+                VerticalLayout { alignment: center; Wordmark { size: 22px; } }
             }
             TouchArea { clicked => { root.menu(); } }
         }
         Rectangle { horizontal-stretch: 1; }
         Rectangle {
-            width: 200px;
-            HorizontalLayout {
+            width: right.preferred-width + Bar.gap;
+            right := HorizontalLayout {
                 alignment: end;
-                padding-right: 8px;
-                spacing: 8px;
+                spacing: Bar.gap;
                 VerticalLayout {
                     alignment: center;
-                    Icon { name: Net.on && Net.state == "connected" ? "wifi" : "wifi-off"; size: 17px; }
+                    // Heroicons' wifi fills less of its box than the others: drawn larger
+                    // so it looks the same size.
+                    Icon { name: Net.on && Net.state == "connected" ? "wifi" : "wifi-off"; size: Bar.icon + 4px; }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    BatteryGlyph { width: 26px; height: 13px; percent: root.battery-percent; charging: root.battery-charging; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        BatteryGlyph {
+                            width: Bar.icon + 6px;
+                            height: Bar.icon * 0.6;
+                            stroke: Bar.stroke + 0.25px;
+                            percent: root.battery-percent;
+                            charging: root.battery-charging;
+                        }
+                    }
+                    Text {
+                        text: root.battery-percent + "%" + (root.battery-charging ? "+" : "");
+                        font-size: Theme.font-small + 1px;
+                        vertical-alignment: center;
+                    }
                 }
-                Text {
-                    text: root.battery-percent + "%" + (root.battery-charging ? "+" : "");
-                    font-size: Theme.font-body;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Icon { name: "chevron-down"; size: 14px; }
-                }
+                VerticalLayout { alignment: center; Icon { name: "chevron-down"; size: Bar.icon; } }
             }
             TouchArea { clicked => { root.quick(); } }
         }
@@ -67,14 +83,16 @@ export component StatusBar inherits Rectangle {
         text: root.time;
         font-size: Theme.font-body;
         font-weight: 700;
+        letter-spacing: 0.3px;
         x: (parent.width - self.width) / 2;
         height: parent.height;
         vertical-alignment: center;
     }
 
+    // A hairline: the page below starts with whitespace, not a heavy rule.
     Rectangle {
-        y: parent.height - Theme.stroke;
-        height: Theme.stroke;
-        background: Theme.ink;
+        y: parent.height - Theme.hairline;
+        height: Theme.hairline;
+        background: Theme.line;
     }
 }

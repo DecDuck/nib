@@ -11,8 +11,8 @@ import { ActionBar } from "manage.slint";
 /// one (the choice shows nowhere else, so it's marked; AGENTS.md rule 2).
 component PickMark inherits Rectangle {
     in property <bool> on;
-    width: 26px;
-    height: 26px;
+    width: 30px;
+    height: 30px;
     border-radius: Theme.radius-small;
     border-width: Theme.stroke;
     border-color: Theme.ink;
@@ -22,8 +22,8 @@ component PickMark inherits Rectangle {
 
 component Thumb inherits Rectangle {
     in property <FileEntry> file;
-    border-radius: Theme.radius-small;
-    border-width: Theme.stroke;
+    border-radius: Theme.radius;
+    border-width: root.file.kind == "folder" ? Theme.hairline : Theme.stroke;
     border-color: root.file.kind == "folder" ? Theme.line : Theme.ink;
     background: root.file.kind == "folder" ? Theme.fill : Theme.paper;
     clip: true;
@@ -57,10 +57,10 @@ component Thumb inherits Rectangle {
         color: root.file.kind == "folder" ? Theme.muted : Theme.ink;
     }
     if root.file.badge != "": Rectangle {
-        x: 10px;
-        y: parent.height - self.height - 10px;
-        width: badge.preferred-width + 14px;
-        height: 22px;
+        x: 12px;
+        y: parent.height - self.height - 12px;
+        width: badge.preferred-width + 16px;
+        height: 24px;
         border-radius: Theme.radius-small;
         background: Theme.ink;
         badge := Text {
@@ -71,8 +71,8 @@ component Thumb inherits Rectangle {
         }
     }
     if root.file.starred: Icon {
-        x: parent.width - self.width - 8px;
-        y: 8px;
+        x: parent.width - self.width - 12px;
+        y: 12px;
         name: "star";
         size: 20px;
     }
@@ -83,16 +83,17 @@ component FileCard inherits Rectangle {
     in property <bool> picking;
     callback clicked();
     VerticalLayout {
-        spacing: 4px;
+        spacing: 3px;
         Thumb {
             file: root.file;
             vertical-stretch: 1;
             if root.picking: PickMark {
-                x: parent.width - self.width - 8px;
-                y: 8px;
+                x: parent.width - self.width - 12px;
+                y: 12px;
                 on: root.file.selected;
             }
         }
+        Rectangle { height: 7px; }
         Text { text: root.file.name; font-size: Theme.font-body; font-weight: 700; overflow: elide; }
         Text { text: root.file.detail; font-size: Theme.font-small; color: Theme.muted; overflow: elide; }
     }
@@ -107,31 +108,33 @@ export component FileBrowser inherits Rectangle {
     in property <string> empty-text: "Nothing here yet";
     in property <string> empty-hint: "Tap + to start a notebook.";
     /// Thumbnails about 160 px wide, as many as fit.
-    in property <int> columns: max(2, floor((self.width + Theme.gap) / (160px + Theme.gap)));
+    in property <int> columns: max(2, floor((self.width + 20px) / (160px + 20px)));
     callback open(FileEntry);
     clip: true;
 
-    property <length> gap: Theme.gap;
+    // Room between cards: the grid breathes.
+    property <length> gap: 20px;
+    property <length> row-gap: 28px;
     property <length> cell-w: (self.width - (root.columns - 1) * self.gap) / root.columns;
-    property <length> cell-h: self.cell-w * 5 / 4 + 48px;
+    property <length> cell-h: self.cell-w * 5 / 4 + 56px;
     property <int> rows: ceil(root.files.length / root.columns);
     property <length> row-h: Theme.row-detail;
 
     if root.files.length == 0: VerticalLayout {
         alignment: start;
-        padding-top: 48px;
-        spacing: 12px;
+        padding-top: 96px;
+        spacing: 16px;
         HorizontalLayout { alignment: center; Icon { name: "notebook"; size: 56px; color: Theme.muted; } }
         Text { text: root.empty-text; font-size: Theme.font-large; font-weight: 700; horizontal-alignment: center; }
         if root.empty-hint != "": Text { text: root.empty-hint; color: Theme.muted; horizontal-alignment: center; }
     }
 
     if root.grid: Flickable {
-        content-height: root.rows * (root.cell-h + root.gap);
+        content-height: root.rows * (root.cell-h + root.row-gap);
         content-width: self.width;
         for f[i] in root.files: FileCard {
             x: mod(i, root.columns) * (root.cell-w + root.gap);
-            y: floor(i / root.columns) * (root.cell-h + root.gap);
+            y: floor(i / root.columns) * (root.cell-h + root.row-gap);
             width: root.cell-w;
             height: root.cell-h;
             file: f;
@@ -152,7 +155,7 @@ export component FileBrowser inherits Rectangle {
             chevron: f.kind == "folder" && !root.picking;
             clicked => { root.open(f); }
             if root.picking: PickMark {
-                x: parent.width - self.width - 8px;
+                x: parent.width - self.width - 4px;
                 y: (parent.height - self.height) / 2;
                 on: f.selected;
             }
@@ -186,17 +189,19 @@ export component FilesPage inherits Rectangle {
 
     VerticalLayout {
         padding: Theme.pad;
+        padding-top: Theme.pad + 8px;
         padding-bottom: root.picking ? 0 : Theme.pad;
-        spacing: Theme.gap;
+        spacing: Theme.gap + 4px;
         HorizontalLayout {
-            spacing: 4px;
-            height: 56px;
+            spacing: 8px;
+            height: 72px;
             if root.path != "" && !Shell.selecting: VerticalLayout {
                 alignment: center;
                 IconButton { icon: "chevron-left"; clicked => { root.up(); } }
             }
             VerticalLayout {
                 alignment: center;
+                spacing: 4px;
                 horizontal-stretch: 1;
                 Text {
                     text: Shell.selecting ? (Shell.selected-count == 0 ? "Select files" : Shell.selected-count + " selected") : root.title;
@@ -247,12 +252,10 @@ export component FilesPage inherits Rectangle {
                 alignment: center;
                 IconButton { icon: "select"; clicked => { Shell.selecting = true; } }
             }
-            if !Shell.selecting: Rectangle { width: 8px; }
             if !Shell.selecting: VerticalLayout { alignment: center; ViewSwitch { grid <=> root.grid; } }
         }
-        Rectangle { height: 1px; background: Theme.line; }
         if Shell.notice != "": HorizontalLayout {
-            spacing: 10px;
+            spacing: 14px;
             VerticalLayout { alignment: center; Icon { name: "warning"; size: 22px; } }
             Text { text: Shell.notice; font-size: Theme.font-body; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
             IconButton { icon: "close"; clicked => { Shell.notice = ""; } }

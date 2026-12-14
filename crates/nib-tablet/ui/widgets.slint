@@ -19,26 +19,29 @@ export component IconButton inherits Rectangle {
 export component TextButton inherits Rectangle {
     in property <string> text;
     in property <string> icon;
+    /// Filled: the main action of a dialog or pane (a role, not a state).
+    in property <bool> primary;
     callback clicked();
-    height: 40px;
-    min-width: 100px;
+    height: 48px;
+    min-width: 112px;
     border-radius: Theme.radius;
     border-width: Theme.stroke;
     border-color: Theme.ink;
-    background: Theme.paper;
+    background: root.primary ? Theme.ink : Theme.paper;
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        spacing: 8px;
+        padding-left: 22px;
+        padding-right: 22px;
+        spacing: 10px;
         alignment: center;
         if root.icon != "": VerticalLayout {
             alignment: center;
-            Icon { name: root.icon; size: 20px; }
+            Icon { name: root.icon; size: 20px; color: root.primary ? Theme.paper : Theme.ink; }
         }
         Text {
             text: root.text;
             font-size: Theme.font-body;
             font-weight: 700;
+            color: root.primary ? Theme.paper : Theme.ink;
             vertical-alignment: center;
         }
     }
@@ -57,7 +60,7 @@ export component TextField inherits Rectangle {
     in property <string> text;
     in property <bool> masked;
     in property <string> placeholder;
-    property <length> inset: 12px;
+    property <length> inset: 18px;
     property <length> dot: 10px;
     property <length> dot-gap: 6px;
     property <int> count: root.text.character-count;
@@ -67,15 +70,15 @@ export component TextField inherits Rectangle {
     // Cursor 3 px after the content; keep it inside the field.
     property <length> room: root.width - 2 * root.inset - Theme.stroke - 3px;
     property <length> shift: min(0, root.room - root.content-w);
-    height: Theme.control;
-    border-radius: Theme.radius-small;
+    height: 56px;
+    border-radius: Theme.radius;
     border-width: Theme.stroke;
     border-color: Theme.ink;
     background: Theme.paper;
     clip: true;
 
     if root.text == "" && root.placeholder != "": Text {
-        x: root.inset + 8px;
+        x: root.inset + 6px;
         text: root.placeholder;
         font-size: Theme.font-body;
         color: Theme.muted;
@@ -110,34 +113,27 @@ export component TextField inherits Rectangle {
     }
 }
 
-/// Floating surface: ink outline plus a hard offset shadow.
+/// Floating surface: white, a 2 px ink outline, softly rounded. No shadow
+/// and no scrim: on e-ink both would be dithered grey.
 export component Card inherits Rectangle {
-    in property <length> radius: Theme.radius;
-    Rectangle {
-        x: Theme.shadow;
-        y: Theme.shadow;
-        border-radius: root.radius;
-        background: Theme.ink;
-    }
-    Rectangle {
-        border-radius: root.radius;
-        border-width: Theme.stroke;
-        border-color: Theme.ink;
-        background: Theme.paper;
-        @children
-    }
+    in property <length> radius: Theme.radius-large;
+    border-radius: root.radius;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: Theme.paper;
+    clip: true;
 }
 
 export component SectionHeader inherits HorizontalLayout {
     in property <string> text;
     in property <string> action;
     callback action-clicked();
-    height: 32px;
+    height: 40px;
     Text {
         text: root.text;
         font-size: Theme.font-small;
         font-weight: 700;
-        letter-spacing: 1.5px;
+        letter-spacing: 1.2px;
         color: Theme.muted;
         vertical-alignment: center;
     }
@@ -164,15 +160,16 @@ export component ListRow inherits Rectangle {
     height: root.detail == "" ? Theme.row : Theme.row-detail;
     property <color> fg: Theme.ink;
     HorizontalLayout {
-        padding-left: root.inset + 12px;
-        padding-right: root.inset + 10px;
-        spacing: 12px;
+        padding-left: root.inset + 4px;
+        padding-right: root.inset + 4px;
+        spacing: 18px;
         if root.icon != "": VerticalLayout {
             alignment: center;
-            Icon { name: root.icon; size: 22px; color: root.fg; }
+            Icon { name: root.icon; size: 24px; color: root.fg; }
         }
         VerticalLayout {
             alignment: center;
+            spacing: 3px;
             horizontal-stretch: 1;
             Text {
                 text: root.title;
@@ -196,13 +193,13 @@ export component ListRow inherits Rectangle {
         }
         if root.chevron: VerticalLayout {
             alignment: center;
-            Icon { name: "chevron-right"; size: 18px; color: root.fg; }
+            Icon { name: "chevron-right"; size: 20px; color: root.fg; }
         }
     }
     if root.divider: Rectangle {
         y: parent.height - 1px;
-        x: root.inset + 12px;
-        width: parent.width - 2 * root.inset - 12px;
+        x: root.inset + 4px;
+        width: parent.width - 2 * root.inset - 8px;
         height: 1px;
         background: Theme.line;
     }
@@ -213,15 +210,17 @@ export component ListRow inherits Rectangle {
 export component BatteryGlyph inherits Rectangle {
     in property <int> percent;
     in property <bool> charging;
+    /// Outline weight: 2 px, or an icon's next to icons (the status bar).
+    in property <length> stroke: Theme.stroke;
     width: 34px;
     height: 18px;
     property <length> inset: self.height >= 16px ? 4px : 3px;
     Rectangle {
         x: 0;
         width: parent.width - 4px;
-        border-width: Theme.stroke;
+        border-width: root.stroke;
         border-color: Theme.ink;
-        border-radius: 2px;
+        border-radius: self.height >= 16px ? 4px : 3px;
         Rectangle {
             x: root.inset;
             y: root.inset;
@@ -245,14 +244,14 @@ export component LevelBar inherits HorizontalLayout {
     in property <int> value;
     callback step(int);
     callback set(int);
-    spacing: 8px;
+    spacing: 12px;
     height: Theme.control;
     IconButton { icon: "minus"; clicked => { root.step(-1); } }
     VerticalLayout {
         alignment: center;
         horizontal-stretch: 1;
         track := Rectangle {
-            height: 18px;
+            height: 20px;
             border-radius: Theme.radius-small;
             border-width: Theme.stroke;
             border-color: Theme.ink;
@@ -261,7 +260,7 @@ export component LevelBar inherits HorizontalLayout {
                 y: 4px;
                 height: parent.height - 8px;
                 width: max(parent.height - 8px, (parent.width - 8px) * clamp(root.value, 0, 100) / 100);
-                border-radius: 1px;
+                border-radius: 4px;
                 background: Theme.ink;
             }
             TouchArea {
@@ -276,16 +275,16 @@ export component LevelBar inherits HorizontalLayout {
 export component Toggle inherits Rectangle {
     in-out property <bool> on;
     callback toggled(bool);
-    width: 52px;
-    height: 28px;
+    width: 60px;
+    height: 34px;
     border-radius: Theme.radius;
     border-width: Theme.stroke;
     border-color: Theme.ink;
     background: root.on ? Theme.ink : Theme.paper;
     Rectangle {
-        x: root.on ? parent.width - self.width - 4px : 4px;
-        width: 20px;
-        height: 20px;
+        x: root.on ? parent.width - self.width - 5px : 5px;
+        width: 24px;
+        height: 24px;
         border-radius: Theme.radius-small;
         background: root.on ? Theme.paper : Theme.ink;
     }
@@ -322,6 +321,8 @@ export component PadKey inherits Rectangle {
 /// Digits 1-9, backspace, 0 and Done, for typing a number. The owner keeps
 /// the number: `digit` is a key 0-9.
 export component NumberPad inherits GridLayout {
+    /// The finishing key's label.
+    in property <string> done-label: "Done";
     callback digit(int);
     callback back();
     callback done();
@@ -344,6 +345,6 @@ export component NumberPad inherits GridLayout {
     Row {
         PadKey { icon: "backspace"; pressed => { root.back(); } }
         PadKey { label: "0"; pressed => { root.digit(0); } }
-        PadKey { label: "Done"; primary: true; pressed => { root.done(); } }
+        PadKey { label: root.done-label; primary: true; pressed => { root.done(); } }
     }
 }

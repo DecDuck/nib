@@ -8,17 +8,17 @@ import { FileBrowser, ViewSwitch } from "files.slint";
 component AppTile inherits VerticalLayout {
     in property <Entry> entry;
     callback clicked();
-    spacing: 6px;
+    spacing: 10px;
     HorizontalLayout {
         alignment: center;
         Rectangle {
-            width: 60px;
-            height: 60px;
-            border-radius: Theme.radius;
+            width: 68px;
+            height: 68px;
+            border-radius: Theme.radius-large;
             border-width: Theme.stroke;
             border-color: Theme.ink;
             background: Theme.paper;
-            Icon { name: root.entry.icon; size: 28px; }
+            Icon { name: root.entry.icon; size: 30px; }
             TouchArea { clicked => { root.clicked(); } }
         }
     }
@@ -41,18 +41,19 @@ export component HomePage inherits Rectangle {
 
     VerticalLayout {
         padding: Theme.pad;
+        padding-top: Theme.pad + 8px;
         spacing: Theme.gap;
         HorizontalLayout {
-            spacing: 4px;
-            height: 56px;
+            spacing: 8px;
+            height: 72px;
             vertical-stretch: 0;
             VerticalLayout {
                 alignment: center;
+                spacing: 4px;
                 horizontal-stretch: 1;
                 Text { text: root.date; font-size: Theme.font-title; font-weight: 800; overflow: elide; }
                 Text { text: root.summary; font-size: Theme.font-small; color: Theme.muted; }
             }
-            VerticalLayout { alignment: center; IconButton { icon: "search"; } }
             VerticalLayout {
                 alignment: center;
                 IconButton {
@@ -62,7 +63,8 @@ export component HomePage inherits Rectangle {
             }
         }
 
-        SectionHeader { text: "APPS"; action: "All apps"; vertical-stretch: 0; }
+        Rectangle { height: Theme.section - Theme.gap; vertical-stretch: 0; }
+        SectionHeader { text: "APPS"; vertical-stretch: 0; }
         // Packed from the left and scrolled sideways once there are more
         // apps than fit.
         Flickable {
@@ -71,16 +73,16 @@ export component HomePage inherits Rectangle {
             content-width: apps.preferred-width;
             content-height: self.height;
             apps := HorizontalLayout {
-                spacing: 4px;
+                spacing: 12px;
                 for e in Shell.apps: AppTile {
-                    width: 76px;
+                    width: 82px;
                     entry: e;
                     clicked => { root.open(e); }
                 }
             }
         }
 
-        Rectangle { height: 4px; vertical-stretch: 0; }
+        Rectangle { height: Theme.section - Theme.gap; vertical-stretch: 0; }
         // One row, one centre line: the section header is as tall as the
         // button, and the button's glyph ends where "All apps" above does.
         HorizontalLayout {

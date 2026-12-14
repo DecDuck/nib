@@ -1,0 +1,291 @@
+// The device passcode: one screen (`UnlockPage`) that unlocks the tablet at
+// boot (its own window, shown before /home exists: src/unlock.rs), after
+// sleep (src/wake_lock.rs), and changes it (Settings > Passcode:
+// src/passcode_ui.rs).
+//
+// The digits typed stay in Rust; the UI only gets one character per digit
+// (`typed`), to draw a dot for each. Nothing marks the key that was tapped
+// (AGENTS.md rule 1): the next dot appearing shows it.
+import { Theme } from "theme.slint";
+import { Logo } from "brand.slint";
+import { PasscodeUi } from "data.slint";
+import { Icon } from "icons.slint";
+import { TextButton } from "widgets.slint";
+
+/// The digits typed so far: a small circle per digit, filled once typed,
+/// when the length is known (and short enough to fit); otherwise just a
+/// filled circle per digit typed. Pure black on white, so each change can go out with the fast
+/// waveform (`fast-*` on the pages below, `refresh::fast_inside`).
+export component PinSlots inherits HorizontalLayout {
+    /// Digits in the passcode; 0 when it isn't known (a new one).
+    in property <int> length;
+    in property <string> typed;
+    property <int> filled: root.typed.character-count;
+    property <bool> boxes: root.length > 0 && root.length <= 12;
+    alignment: center;
+    height: 40px;
+    if root.boxes: HorizontalLayout {
+        alignment: center;
+        spacing: 18px;
+        for i in root.length: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: Theme.stroke;
+                border-color: Theme.ink;
+                background: i < root.filled ? Theme.ink : Theme.paper;
+            }
+        }
+    }
+    // A new passcode (length not known yet): the dots grow as it is typed.
+    if !root.boxes: HorizontalLayout {
+        alignment: center;
+        spacing: 18px;
+        for i in min(root.filled, 16): VerticalLayout {
+            alignment: center;
+            Rectangle { width: 16px; height: 16px; border-radius: 8px; background: Theme.ink; }
+        }
+    }
+}
+
+/// A round key of the passcode pad. The pad is the one place nib uses
+/// circles: it is what a passcode pad looks like.
+component PinKey inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    /// Filled: the key that finishes.
+    in property <bool> primary;
+    callback pressed();
+    width: 60px;
+    height: 60px;
+    border-radius: self.width / 2;
+    border-width: Theme.stroke;
+    border-color: Theme.ink;
+    background: root.primary ? Theme.ink : Theme.paper;
+    if root.icon != "": Icon { name: root.icon; size: 24px; color: root.primary ? Theme.paper : Theme.ink; }
+    if root.icon == "": Text {
+        text: root.label;
+        font-size: 24px;
+        font-weight: 700;
+        color: Theme.ink;
+    }
+    TouchArea { clicked => { root.pressed(); } }
+}
+
+/// Digits 1-9, then finish, 0 and backspace: a phone's passcode pad, round
+/// keys 60 px across, 28 px apart sideways and 18 px down (236x294).
+export component PinPad inherits GridLayout {
+    callback digit(int);
+    callback back();
+    callback done();
+    spacing-horizontal: 28px;
+    spacing-vertical: 18px;
+    Row {
+        PinKey { label: "1"; pressed => { root.digit(1); } }
+        PinKey { label: "2"; pressed => { root.digit(2); } }
+        PinKey { label: "3"; pressed => { root.digit(3); } }
+    }
+    Row {
+        PinKey { label: "4"; pressed => { root.digit(4); } }
+        PinKey { label: "5"; pressed => { root.digit(5); } }
+        PinKey { label: "6"; pressed => { root.digit(6); } }
+    }
+    Row {
+        PinKey { label: "7"; pressed => { root.digit(7); } }
+        PinKey { label: "8"; pressed => { root.digit(8); } }
+        PinKey { label: "9"; pressed => { root.digit(9); } }
+    }
+    Row {
+        PinKey { icon: "check"; primary: true; pressed => { root.done(); } }
+        PinKey { label: "0"; pressed => { root.digit(0); } }
+        PinKey { icon: "backspace"; pressed => { root.back(); } }
+    }
+}
+
+/// The passcode screen's page: nib's mark, what to do, the dots and the pad.
+/// The boot's screen (`UnlockWindow`), the one after sleep (`LockUi`) and
+/// changing the passcode (`PasscodeUi`, Settings > Passcode).
+///
+/// Fixed heights, so the pad is always in the same place (the tests tap it):
+/// mark 56, gap 14, "nib" 40, gap 56, title 30, gap 6, message 44, gap 28,
+/// dots 40, gap 44, pad 294, gap 44, link 44; centred in 1080.
+export component UnlockPage inherits Rectangle {
+    in property <int> length;
+    in property <string> typed;
+    /// "" (waiting for digits) | checking | unlocking | changing | locked
+    in property <string> state;
+    /// What to type, while waiting for digits.
+    in property <string> prompt: "Enter your passcode";
+    in property <string> message;
+    /// The text link under the pad ("" for none): xochitl's unlock at boot,
+    /// Cancel when changing.
+    in property <string> link;
+    callback digit(int);
+    callback back();
+    callback done();
+    callback link-clicked();
+    /// Where the dots are, in window coordinates: changes there go out fast.
+    out property <length> fast-x: slots.absolute-position.x;
+    out property <length> fast-y: slots.absolute-position.y;
+    out property <length> fast-width: slots.width;
+    out property <length> fast-height: slots.height;
+    background: Theme.paper;
+    // Nothing under it takes a tap.
+    TouchArea { }
+
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout { alignment: center; height: 56px; Logo { size: 56px; } }
+        Rectangle { height: 14px; }
+        Text { text: "nib"; height: 40px; font-size: 34px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+        Rectangle { height: 56px; }
+        Text {
+            text: root.state == "checking" ? "Checking…"
+                : root.state == "unlocking" ? "Unlocking…"
+                : root.state == "changing" ? "Changing…"
+                : root.state == "locked" ? "Locked"
+                : root.prompt;
+            height: 30px;
+            font-size: Theme.font-large;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Rectangle { height: 6px; }
+        // Always there, so the layout below doesn't move when it changes.
+        HorizontalLayout {
+            alignment: center;
+            height: 44px;
+            Text {
+                text: root.message;
+                width: 520px;
+                font-size: Theme.font-small;
+                color: Theme.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        Rectangle { height: 28px; }
+        // Hidden, not removed, when locked: the layout stays put, and the
+        // dots' place is always there to read.
+        slots := PinSlots { visible: root.state != "locked"; length: root.length; typed: root.typed; }
+        Rectangle { height: 44px; }
+        HorizontalLayout {
+            alignment: center;
+            height: 294px;
+            PinPad {
+                visible: root.state != "locked";
+                digit(d) => { root.digit(d); }
+                back => { root.back(); }
+                done => { root.done(); }
+            }
+        }
+        Rectangle { height: 44px; }
+        HorizontalLayout {
+            alignment: center;
+            height: 44px;
+            if root.link != "": Text {
+                text: root.link;
+                font-size: Theme.font-small;
+                font-weight: 700;
+                vertical-alignment: center;
+                TouchArea { clicked => { root.link-clicked(); } }
+            }
+        }
+    }
+}
+
+/// The boot's passcode screen: its own window, before /home exists.
+export component UnlockWindow inherits Window {
+    in property <int> length;
+    in property <string> typed;
+    in property <string> state;
+    in property <string> message;
+    callback digit(int);
+    callback back();
+    callback done();
+    /// Let xochitl unlock it (run-nib.sh brings nib back after).
+    callback use-xochitl();
+    out property <length> fast-x: page.fast-x;
+    out property <length> fast-y: page.fast-y;
+    out property <length> fast-width: page.fast-width;
+    out property <length> fast-height: page.fast-height;
+    // Its own window: the app's font isn't inherited.
+    default-font-size: Theme.font-body;
+    default-font-family: "Inter";
+    background: Theme.paper;
+    page := UnlockPage {
+        link: "Unlock with xochitl";
+        length: root.length;
+        typed: root.typed;
+        state: root.state;
+        message: root.message;
+        digit(d) => { root.digit(d); }
+        back => { root.back(); }
+        done => { root.done(); }
+        link-clicked => { root.use-xochitl(); }
+    }
+}
+
+/// Settings > Passcode's "Change": the passcode screen, full screen, for
+/// the current passcode, the new one and the new one again.
+export component PasscodeChange inherits UnlockPage {
+    length: PasscodeUi.step == "old" ? PasscodeUi.length : 0;
+    typed: PasscodeUi.typed;
+    state: PasscodeUi.step == "busy" ? "changing" : "";
+    prompt: PasscodeUi.step == "old" ? "Enter your current passcode"
+        : PasscodeUi.step == "new" ? "Choose a new passcode"
+        : "Enter the new passcode again";
+    message: PasscodeUi.message;
+    link: PasscodeUi.step == "busy" ? "" : "Cancel";
+    digit(d) => { PasscodeUi.digit(d); }
+    back => { PasscodeUi.back(); }
+    done => { PasscodeUi.next(); }
+    link-clicked => { PasscodeUi.cancel(); }
+}
+
+/// Settings > Passcode.
+export component PasscodePane inherits VerticalLayout {
+    alignment: start;
+    init => { PasscodeUi.check(); }
+    Rectangle {
+        height: Theme.row-detail;
+        HorizontalLayout {
+            spacing: 16px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                Text { text: "Passcode"; font-size: Theme.font-body; }
+                Text {
+                    text: PasscodeUi.length > 0 ? PasscodeUi.length + " digits" : "None set";
+                    font-size: Theme.font-small;
+                    color: Theme.muted;
+                }
+            }
+            if PasscodeUi.length > 0: VerticalLayout {
+                alignment: center;
+                TextButton { text: "Change"; clicked => { PasscodeUi.open(); } }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    }
+    if PasscodeUi.status != "": Text {
+        text: PasscodeUi.status;
+        font-size: Theme.font-body;
+        height: Theme.row;
+        vertical-alignment: center;
+    }
+    Rectangle { height: Theme.gap; }
+    Text {
+        text: PasscodeUi.length > 0
+            ? "Asked when the tablet starts (your files stay encrypted until it is entered) and when it wakes from sleep. Too many wrong ones lock the tablet; xochitl opens it again with its PUK."
+            : "Set one in xochitl's settings. Until then xochitl unlocks the tablet when it starts, then hands over to nib.";
+        font-size: Theme.font-small;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+}

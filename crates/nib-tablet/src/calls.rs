@@ -155,6 +155,12 @@ impl Cloud {
         }
     }
 
+    /// The server and token calls go to (empty when signed out), for a
+    /// request of its own (an update's download, longer than calls may take).
+    pub(crate) fn account(&self) -> (String, String) {
+        (self.server.borrow().clone(), self.token.borrow().clone())
+    }
+
     /// True once after a call's token was refused.
     pub(crate) fn take_refused(&self) -> bool {
         self.refused.replace(false)

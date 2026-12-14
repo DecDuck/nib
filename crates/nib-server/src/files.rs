@@ -255,14 +255,24 @@ pub async fn download(State(state): State<AppState>, me: CurrentUser, Query(q): 
     .await?
     .ok_or_else(|| ApiError::NotFound(format!("{} isn't there any more.", q.path)))?;
     let name = q.path.rsplit('/').next().unwrap_or(&q.path);
-    let disposition = format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii_name(name), percent(name));
+    let disposition = disposition(name);
     Ok(([(CONTENT_TYPE, content_type(name).to_string()), (CONTENT_DISPOSITION, disposition)], data).into_response())
+}
+
+/// A `Content-Disposition` that downloads as `name`.
+pub(crate) fn disposition(name: &str) -> String {
+    format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii_name(name), percent(name))
 }
 
 fn content_type(name: &str) -> &'static str {
     match name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
         Some("pdf") => "application/pdf",
         Some("epub") => "application/epub+zip",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("tif" | "tiff") => "image/tiff",
         _ => "application/octet-stream",
     }
 }

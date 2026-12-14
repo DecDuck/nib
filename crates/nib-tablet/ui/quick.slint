@@ -9,10 +9,10 @@ import { Icon } from "icons.slint";
 import { Card, LevelBar, BatteryGlyph } from "widgets.slint";
 
 global Quick {
-    out property <length> tile: 64px;
-    out property <length> tile-height: 56px;
-    out property <length> pad: 12px;
-    out property <length> gap: 8px;
+    out property <length> tile: 76px;
+    out property <length> tile-height: 64px;
+    out property <length> pad: 20px;
+    out property <length> gap: 12px;
     out property <length> line: 22px;
 }
 
@@ -25,7 +25,7 @@ component QuickTile inherits Rectangle {
     border-width: Theme.stroke;
     border-color: Theme.ink;
     background: Theme.paper;
-    Icon { name: root.icon; size: 26px; }
+    Icon { name: root.icon; size: 28px; }
     TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -39,7 +39,7 @@ component StatusLine inherits Rectangle {
     height: Theme.control;
     TouchArea { clicked => { root.clicked(); } }
     HorizontalLayout {
-        spacing: 8px;
+        spacing: 12px;
         @children
         Text {
             text: root.text;
@@ -77,7 +77,7 @@ export component QuickPanel inherits Card {
 
     layout := VerticalLayout {
         padding: Quick.pad;
-        spacing: 10px;
+        spacing: 12px;
         GridLayout {
             spacing: Quick.gap;
             Row {
@@ -89,7 +89,6 @@ export component QuickPanel inherits Card {
             Row {
                 QuickTile { icon: "moon"; clicked => { root.sleep-now(); } }
                 QuickTile { icon: "refresh"; clicked => { root.full-refresh(); } }
-                QuickTile { icon: "rotate"; }
             }
         }
 

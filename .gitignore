@@ -13,3 +13,6 @@
 # Proprietary reMarkable / device-extracted binaries: never commit.
 libqsgepaper.so
 /vendor/
+
+# A dev server's published tablet build (NIB_TABLET_BUNDLE, scripts/tablet/publish.sh)
+/nib-tablet-bundle.tar.gz

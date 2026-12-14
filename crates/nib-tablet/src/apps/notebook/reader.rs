@@ -164,7 +164,7 @@ mod tests {
 
     fn library_with(name: &str) -> Library {
         let lib = temp_library(&format!("reader-{name}"));
-        let data = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata").join(name)).unwrap();
+        let data = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nib-render/src/testdata").join(name)).unwrap();
         std::fs::write(lib.resolve(name).unwrap(), data).unwrap();
         lib
     }

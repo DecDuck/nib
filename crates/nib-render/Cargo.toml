@@ -1,0 +1,24 @@
+[package]
+name = "nib-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Draws nib's files: ink, the notebook and notes formats, document pages and previews. Shared by the tablet and the server."
+
+[features]
+# `Bgrx` as a target pixel for Slint's software renderer (the tablet draws its UI into it).
+slint = ["dep:slint"]
+# PDF and EPUB pages through MuPDF (AGPL-3.0). Builds MuPDF from source; on
+# Windows run cargo through scripts/win-cargo.cmd, in WSL install libclang-dev.
+documents = ["dep:mupdf", "dep:miniz_oxide"]
+
+[dependencies]
+bytemuck = { workspace = true }
+# Previews as PNG (the server sends them to the web UI).
+png = "0.18"
+slint = { workspace = true, optional = true }
+# Only the formats nib opens; no JavaScript, OCR or system-font lookup.
+mupdf = { version = "0.8", optional = true, default-features = false, features = ["html", "epub", "img", "base14-fonts"] }
+# Inflates EPUB (zip) entries for covers (epub.rs).
+miniz_oxide = { version = "0.8", optional = true }

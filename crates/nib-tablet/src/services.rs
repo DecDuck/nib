@@ -5,11 +5,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::ComponentHandle as _;
+use slint::{ComponentHandle as _, Global as _};
 
-use nib_system::{Battery, ChargeState, FakeBattery, FakeFrontlight, FakePower, FakeWifi, Frontlight, Power, Wifi};
+use nib_system::{Battery, ChargeState, FakeBattery, FakeFrontlight, FakePasscode, FakePower, FakeWifi, Frontlight, Power, Wifi};
 
-use crate::app::AppWindow;
+use crate::app::{AppWindow, PowerUi};
+use crate::library_ui::LibraryUi;
+use crate::sleep;
 
 /// How often the status bar re-reads the full battery status.
 const BATTERY_POLL: Duration = Duration::from_secs(30);
@@ -17,12 +19,19 @@ const BATTERY_POLL: Duration = Duration::from_secs(30);
 const CABLE_POLL: Duration = Duration::from_secs(2);
 /// Frontlight change per tap of the − / + buttons.
 const LIGHT_STEP: i32 = 10;
+/// Minutes without input before sleeping (0 = never), in the library's
+/// `.settings`; [`SLEEP_MINUTES`] until changed.
+const SLEEP_SETTING: &str = "power.sleep-minutes";
+const SLEEP_MINUTES: i32 = 15;
 
 pub struct Services {
     pub frontlight: Box<dyn Frontlight>,
     pub battery: Box<dyn Battery>,
     pub power: Box<dyn Power>,
     pub wifi: Box<dyn Wifi>,
+    /// The device passcode (Settings > Passcode; the boot asks for it in
+    /// `unlock.rs`). Shared with the thread that changes it.
+    pub passcode: crate::passcode_ui::SharedPasscode,
 }
 
 pub type Shared = Rc<RefCell<Services>>;
@@ -35,6 +44,7 @@ impl Services {
             battery: Box::new(FakeBattery::default()),
             power: Box::new(FakePower::default()),
             wifi: Box::new(FakeWifi::default()),
+            passcode: std::sync::Arc::new(std::sync::Mutex::new(Box::new(FakePasscode::new("1234")))),
         }
     }
 
@@ -49,6 +59,7 @@ impl Services {
             battery: SysfsBattery::open().map_or_else(|e| { warn("battery", &e); fake.battery }, |b| Box::new(b) as _),
             power: LogindPower::connect().map_or_else(|e| { warn("logind", &e); fake.power }, |p| Box::new(p) as _),
             wifi: NmWifi::connect().map_or_else(|e| { warn("NetworkManager", &e); fake.wifi }, |w| Box::new(w) as _),
+            passcode: std::sync::Arc::new(std::sync::Mutex::new(Box::new(nib_system::PincodeRs::default()))),
         }
     }
 }
@@ -74,6 +85,23 @@ fn set_if_changed<T: PartialEq>(current: T, new: T, set: impl FnOnce(T)) {
     if current != new {
         set(new);
     }
+}
+
+/// Settings > Sleep & power: when to sleep, saved in the library's settings.
+/// The event loop reads the choice from the UI (`UiHost::sleep_after`).
+pub fn attach_power(ui: &AppWindow, library: &Rc<LibraryUi>) {
+    let g = PowerUi::get(ui);
+    let minutes = library.library().setting(SLEEP_SETTING).and_then(|v| v.parse::<i32>().ok()).unwrap_or(SLEEP_MINUTES);
+    g.set_sleep_minutes(minutes.max(0));
+    g.set_off_percent(sleep::OFF_PERCENT.into());
+    let (weak, lib) = (ui.as_weak(), library.clone());
+    g.on_sleep_minutes_picked(move |minutes| {
+        let Some(ui) = weak.upgrade() else { return };
+        PowerUi::get(&ui).set_sleep_minutes(minutes.max(0));
+        if let Err(e) = lib.library().set_setting(SLEEP_SETTING, &minutes.max(0).to_string()) {
+            eprintln!("nib-tablet: could not save settings: {e}");
+        }
+    });
 }
 
 /// Hook the light controls up and start the battery polls. Keep the returned

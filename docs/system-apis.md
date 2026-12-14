@@ -85,7 +85,9 @@ rfkill: `phy31` (wlan) soft=0. Use NetworkManager's `WirelessEnabled` rather tha
   sends `PrepareForSleep(false)`. xochitl reads `vpdd_timeout_ms` before sleeping. The
   `/sys/power/suspend_stats/success` counter only goes up for a real suspend [observed 2026-12-10].
 - Enabled wake sources: power key, Hall sensors, pen, touch, RTC/alarmtimer, USB. The RTC
-  alarm (`timerfd` with `CLOCK_REALTIME_ALARM`) can wake the device for periodic sync.
+  alarm (`timerfd` with `CLOCK_REALTIME_ALARM` or `CLOCK_BOOTTIME_ALARM`, needs `CAP_WAKE_ALARM`) can wake
+  the device for periodic sync. nib uses a `CLOCK_BOOTTIME_ALARM` timerfd to wake and check the battery while
+  asleep (`nib-system` `logind.rs`) [unverified on the tablet].
   Check whether pen/touch wake is wanted, or should be disabled while the cover is shut.
 
 ## Sensors [observed]

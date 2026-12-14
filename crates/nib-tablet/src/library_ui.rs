@@ -133,7 +133,7 @@ impl LibraryUi {
         let selected = self.selected.borrow();
         let thumbs = &mut *self.thumbs.borrow_mut();
         let lib = &self.lib;
-        let mut entries = |items: &[Item], trash: bool| -> ModelRc<FileEntry> {
+        let mut entries = |items: &[Item], trash: bool| -> Vec<FileEntry> {
             let rows = items.iter().map(|i| {
                 let mut e = entry(lib, thumbs, i, canvas_width);
                 e.selected = selected.contains(&i.path);
@@ -144,10 +144,15 @@ impl LibraryUi {
                 }
                 e
             });
-            ModelRc::new(VecModel::from(rows.collect::<Vec<_>>()))
+            rows.collect::<Vec<_>>()
         };
-        shell.set_home_files(entries(&home, false));
-        shell.set_files(entries(&files, view == View::Trash));
+        // Only the rows that changed: a list given a new model repaints whole.
+        if let Some(m) = refill(shell.get_home_files(), entries(&home, false)) {
+            shell.set_home_files(m);
+        }
+        if let Some(m) = refill(shell.get_files(), entries(&files, view == View::Trash)) {
+            shell.set_files(m);
+        }
         shell.set_view(view.id().into());
         shell.set_selected_count(selected.len() as i32);
         ui.set_home_summary(summary(&self.lib.recent(usize::MAX)).into());
@@ -377,6 +382,7 @@ fn entry(lib: &Library, previews: &mut Previews, item: &Item, canvas_width: f32)
         Preview::None => Default::default(),
         Preview::Now(buffer) => previews::now(buffer),
         Preview::Later { key, render } => previews.get(&item.path, key, render),
+        Preview::Kept { key, render } => previews.kept(&item.path, key, || render(lib)),
     };
     FileEntry {
         detail: format!("Edited {} · {}", clock::describe(item.modified), app.name).into(),
@@ -389,6 +395,22 @@ fn entry(lib: &Library, previews: &mut Previews, item: &Item, canvas_width: f32)
         mode: ty.mode.into(),
         ..blank
     }
+}
+
+/// Put `rows` in `model` where they differ, if it holds as many: then
+/// only those rows repaint. Otherwise, a new model to set.
+fn refill(model: ModelRc<FileEntry>, rows: Vec<FileEntry>) -> Option<ModelRc<FileEntry>> {
+    if let Some(vec) = model.as_any().downcast_ref::<VecModel<FileEntry>>()
+        && vec.row_count() == rows.len()
+    {
+        for (i, row) in rows.into_iter().enumerate() {
+            if vec.row_data(i).as_ref() != Some(&row) {
+                vec.set_row_data(i, row);
+            }
+        }
+        return None;
+    }
+    Some(ModelRc::new(VecModel::from(rows)))
 }
 
 fn plural(n: u64, what: &str) -> String {
@@ -455,6 +477,7 @@ pub fn attach(ui: &AppWindow, lib: Library) -> Rc<LibraryUi> {
         })
         .collect();
     shell.set_file_types(ModelRc::new(VecModel::from(types)));
+    shell.set_apps(ModelRc::new(VecModel::from(launcher())));
     let folder = MenuItem { id: "folder".into(), label: "Folder".into(), icon: "folder-plus".into(), checked: false };
     let kinds = apps::APPS
         .iter()
@@ -566,6 +589,18 @@ pub fn attach(ui: &AppWindow, lib: Library) -> Rc<LibraryUi> {
     me
 }
 
+/// Home's app row: every app that exists (`apps::APPS`), then the shell's
+/// own pages that are apps to the user (Files, Settings).
+fn launcher() -> Vec<Entry> {
+    let app = |a: &apps::AppDef| Entry { id: a.id.into(), name: a.name.into(), icon: a.icon.into(), kind: "app".into() };
+    let page = |id: &str, name: &str, icon: &str| Entry { id: id.into(), name: name.into(), icon: icon.into(), kind: "page".into() };
+    apps::APPS
+        .iter()
+        .map(|a| app(a))
+        .chain([page("files", "Files", "folder"), page("settings", "Settings", "settings")])
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +635,13 @@ mod tests {
         assert_eq!(items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Z", "a", "b"]);
         sort(&mut items, Sort::Edited);
         assert_eq!(items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Z", "b", "a"]);
+    }
+
+    #[test]
+    fn the_app_row_lists_only_real_apps() {
+        let row = launcher();
+        let ids: Vec<_> = row.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["notebook", "map", "outline", "files", "settings"]);
+        assert!(row.iter().filter(|e| e.kind == "app").all(|e| apps::by_id(&e.id).is_some()), "every app tile opens a real app");
     }
 }

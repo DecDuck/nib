@@ -53,3 +53,9 @@ pub trait Display {
     /// Idle for at most `timeout`, returning early on input where possible.
     fn wait(&mut self, timeout: Duration);
 }
+
+/// Milliseconds since nib started, for timing logs (`NIB_LOG_SWAPS`).
+pub fn log_time() -> String {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    format!("@{}", START.get_or_init(std::time::Instant::now).elapsed().as_millis())
+}

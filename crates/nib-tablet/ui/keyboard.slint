@@ -25,8 +25,8 @@ component Key inherits Rectangle {
     in property <float> span: 1;
     in property <length> unit;
     callback pressed();
-    width: root.unit * root.span + (root.span - 1) * 6px;
-    height: 54px;
+    width: root.unit * root.span + (root.span - 1) * 8px;
+    height: 56px;
     border-radius: Theme.radius-small;
     border-width: Theme.stroke;
     border-color: Theme.ink;
@@ -44,8 +44,8 @@ export component Keyboard inherits VerticalLayout {
     callback key(string);
     in-out property <bool> shift;
     in-out property <bool> symbols;
-    property <length> unit: (self.width - 9 * 6px) / 10;
-    spacing: 6px;
+    property <length> unit: (self.width - 9 * 8px) / 10;
+    spacing: 8px;
 
     function type(k: string) {
         root.key(root.shift ? k.to-uppercase() : k);
@@ -53,26 +53,26 @@ export component Keyboard inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         for k in Keys.digits: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
     }
     if !root.symbols: HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         for k in Keys.row1: Key { label: root.shift ? k.to-uppercase() : k; unit: root.unit; pressed => { root.type(k); } }
     }
     if !root.symbols: HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         alignment: center;
         for k in Keys.row2: Key { label: root.shift ? k.to-uppercase() : k; unit: root.unit; pressed => { root.type(k); } }
     }
     if !root.symbols: HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         Key { icon: root.shift ? "shift-on" : "shift"; span: 1.5; unit: root.unit; pressed => { root.shift = !root.shift; } }
         for k in Keys.row3: Key { label: root.shift ? k.to-uppercase() : k; unit: root.unit; pressed => { root.type(k); } }
         Key { icon: "backspace"; span: 1.5; unit: root.unit; pressed => { root.key("back"); } }
     }
     if !root.symbols: HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         Key { label: "#+="; span: 2; unit: root.unit; pressed => { root.symbols = true; } }
         Key { label: "space"; span: 6; unit: root.unit; pressed => { root.key(" "); } }
         Key { label: "."; unit: root.unit; pressed => { root.key("."); } }
@@ -80,21 +80,21 @@ export component Keyboard inherits VerticalLayout {
     }
 
     if root.symbols: HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         for k in Keys.sym1: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
     }
     if root.symbols: HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         for k in Keys.sym2: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
     }
     if root.symbols: HorizontalLayout {
-        spacing: 6px;
-        Rectangle { width: root.unit * 1.5 + 3px; }
+        spacing: 8px;
+        Rectangle { width: root.unit * 1.5 + 4px; }
         for k in Keys.sym3: Key { label: k; unit: root.unit; pressed => { root.key(k); } }
         Key { icon: "backspace"; span: 1.5; unit: root.unit; pressed => { root.key("back"); } }
     }
     if root.symbols: HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         Key { label: "abc"; span: 2; unit: root.unit; pressed => { root.symbols = false; } }
         Key { label: "space"; span: 3; unit: root.unit; pressed => { root.key(" "); } }
         for k in Keys.sym4: Key { label: k; unit: root.unit; pressed => { root.key(k); } }

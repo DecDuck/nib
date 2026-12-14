@@ -12,7 +12,7 @@
 //! The computer fetches the script (the tablet may have no network of its
 //! own) and the tablet runs it. The script writes the tablet's account file,
 //! with this server's address and a new device token in it, and installs nib
-//! itself when the server has a tablet bundle (`NIB_TABLET_BUNDLE`). The token
+//! itself when the server has a tablet build (`updates.rs`). The token
 //! is made when the link is fetched, so a link that was never used leaves
 //! nothing behind.
 
@@ -31,8 +31,11 @@ use crate::state::AppState;
 
 /// The tablet's address over USB.
 pub const USB_HOST: &str = "root@10.11.99.1";
-/// Where nib lives on the tablet (as `scripts/tablet/deploy.sh` puts it).
-const DIR: &str = "/home/root/nib";
+/// Where nib lives on the tablet (as `scripts/tablet/deploy.sh` puts it):
+/// /data, unencrypted, so it starts before the passcode unlocks /home.
+const APP: &str = "/data/nib";
+/// Where nib keeps its files, the account among them (in the encrypted /home).
+const DATA: &str = "/home/root/nib/data";
 
 /// Make an install link and the commands that run it.
 #[oasgen(operation_id = "create_install_link", tags("devices"))]
@@ -54,7 +57,7 @@ pub async fn create_install_link(
         command: pipe,
         url,
         expires_in: (CODE_MINUTES * 60) as u32,
-        installs_nib: state.tablet_bundle.is_some(),
+        installs_nib: state.updates.current().is_some(),
     }))
 }
 
@@ -74,13 +77,7 @@ pub async fn install_script(State(state): State<AppState>, Path(secret): Path<St
             "echo 'nib: this install link has expired or was used already: make a new one' >&2\nexit 1\n".into(),
         );
     };
-    let bundle = match &state.tablet_bundle {
-        Some(path) => match tokio::fs::read(path).await {
-            Ok(bytes) => Some(bytes),
-            Err(e) => return ApiError::Internal(format!("reading NIB_TABLET_BUNDLE {}: {e}", path.display())).into_response(),
-        },
-        None => None,
-    };
+    let bundle = state.updates.bundle().map(|(_, bytes)| bytes);
     shell(StatusCode::OK, script(&state.public_url, &token, &user.email, &label, bundle.as_deref()))
 }
 
@@ -92,8 +89,9 @@ pub fn script(server: &str, token: &str, email: &str, label: &str, bundle: Optio
          # nib: set up {label} for {email} on {server}. Runs on the tablet, e.g.\n\
          #   curl -fsSL <install link> | ssh {USB_HOST} sh\n\
          set -eu\n\
-         DIR={DIR}\n\
-         mkdir -p \"$DIR/data\"\n",
+         APP={APP}\n\
+         DATA={DATA}\n\
+         mkdir -p \"$DATA\"\n",
         label = one_line(label),
         email = one_line(email),
         server = one_line(server),
@@ -103,7 +101,8 @@ pub fn script(server: &str, token: &str, email: &str, label: &str, bundle: Optio
         // even while the old binary runs ("Text file busy" otherwise).
         s.push_str(
             "echo 'nib: installing'\n\
-             tmp=$(mktemp -d \"$DIR/.install.XXXXXX\")\n\
+             mkdir -p \"$APP\"\n\
+             tmp=$(mktemp -d \"$APP/.install.XXXXXX\")\n\
              base64 -d <<'NIB_BUNDLE' | tar -xzf - -C \"$tmp\"\n",
         );
         let encoded = base64::engine::general_purpose::STANDARD.encode(bundle);
@@ -115,14 +114,14 @@ pub fn script(server: &str, token: &str, email: &str, label: &str, bundle: Optio
         s.push_str(
             "NIB_BUNDLE\n\
              chmod +x \"$tmp\"/* 2>/dev/null || true\n\
-             mv -f \"$tmp\"/* \"$DIR\"/\n\
+             mv -f \"$tmp\"/* \"$APP\"/\n\
              rmdir \"$tmp\"\n",
         );
     }
     // The account file: only this user can read the token.
     s.push_str(&format!(
         "umask 077\n\
-         cat > \"$DIR/data/.account\" <<'NIB_ACCOUNT'\n\
+         cat > \"$DATA/.account\" <<'NIB_ACCOUNT'\n\
          server={server}\n\
          token={token}\n\
          NIB_ACCOUNT\n\

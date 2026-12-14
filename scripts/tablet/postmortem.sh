@@ -1,7 +1,7 @@
 #!/bin/sh
 # ON THE TABLET (pipe in: ssh host 'sh -s' < postmortem.sh): what happened to
 # the last nib run? Previous boot's journal, kernel resets, our logs.
-D=/home/root/nib
+D=/data/nib
 echo "== now: $(date -u '+%F %T') up $(cut -d' ' -f1 /proc/uptime)s boot=$(cat /proc/sys/kernel/random/boot_id)"
 echo "== boots"; journalctl --list-boots 2>/dev/null | tail -n 4
 echo "== reset reason"

@@ -72,7 +72,7 @@ impl QuillDisplay {
     fn log(&self, what: std::fmt::Arguments, area: DirtyRect, start: std::time::Instant) {
         if self.log_swaps {
             let ms = start.elapsed().as_secs_f32() * 1000.0;
-            eprintln!("nib-tablet: swap {what} {}x{}+{}+{} ({:.0}% of the panel) in {ms:.1} ms", area.w, area.h, area.x, area.y,
+            eprintln!("nib-tablet: {} swap {what} {}x{}+{}+{} ({:.0}% of the panel) in {ms:.1} ms", crate::display::log_time(), area.w, area.h, area.x, area.y,
                 100.0 * (area.w * area.h) as f32 / (self.quill.width() * self.quill.height()) as f32);
         }
     }
@@ -133,7 +133,7 @@ impl Display for QuillDisplay {
         // Log contacts (not moves) so axis orientation can be checked from the log.
         for e in out.iter() {
             if matches!(e, InputEvent::PointerDown { .. } | InputEvent::PenDown { .. } | InputEvent::PowerKey { .. }) {
-                eprintln!("nib-tablet: input {e:?}");
+                eprintln!("nib-tablet: {} input {e:?}", crate::display::log_time());
             }
         }
     }

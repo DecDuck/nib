@@ -9,8 +9,14 @@
 //! when that happens, so [`LogindPower::suspend`] checks the kernel's
 //! suspend counter to tell a real sleep from a refused one, and
 //! [`LogindPower::busy_for`] reads the chip's remaining time.
+//!
+//! The wake-up alarm is a timerfd on `CLOCK_BOOTTIME_ALARM` (needs
+//! `CAP_WAKE_ALARM`: root): the kernel's alarmtimer sets the RTC from it
+//! as the system suspends, and the RTC is one of the sleep wake sources. If
+//! it has expired after resume, it is what woke the device.
 
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -55,6 +61,34 @@ impl LogindPower {
     }
 }
 
+/// An alarm that wakes the system `after` from now, even from suspend.
+/// Closing it cancels it.
+fn alarm(after: Duration) -> io::Result<OwnedFd> {
+    // SAFETY: plain syscalls; the descriptor is owned as soon as it exists.
+    let fd = unsafe { libc::timerfd_create(libc::CLOCK_BOOTTIME_ALARM, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    // A zero time would disarm it.
+    let after = after.max(Duration::from_secs(1));
+    let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let value = libc::timespec { tv_sec: after.as_secs() as _, tv_nsec: after.subsec_nanos() as _ };
+    let spec = libc::itimerspec { it_interval: zero, it_value: value };
+    if unsafe { libc::timerfd_settime(fd.as_raw_fd(), 0, &spec, std::ptr::null_mut()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+/// Whether the alarm has gone off (non-blocking).
+fn rang(fd: &OwnedFd) -> bool {
+    let mut count = 0u64;
+    // SAFETY: reads 8 bytes into a u64, as timerfd(2) says.
+    let n = unsafe { libc::read(fd.as_raw_fd(), (&raw mut count).cast(), 8) };
+    n == 8 && count > 0
+}
+
 impl Power for LogindPower {
     /// What is left of the PMIC's VPDD timer (0 when idle or unknown).
     fn busy_for(&self) -> Duration {
@@ -63,7 +97,11 @@ impl Power for LogindPower {
 
     /// Ask logind to suspend, then block until its `PrepareForSleep(false)`
     /// signal says the system is awake again (or never went to sleep).
-    fn suspend(&mut self) -> io::Result<SuspendOutcome> {
+    fn suspend(&mut self, wake: Option<Duration>) -> io::Result<SuspendOutcome> {
+        // Without the alarm the device still sleeps, it just won't wake by itself.
+        let alarm = wake.and_then(|after| {
+            alarm(after).inspect_err(|e| eprintln!("nib-system: no wake-up alarm ({e}); sleeping without one")).ok()
+        });
         let before = read_u64(SUSPEND_SUCCESS.as_ref());
         let manager = self.manager()?;
         // Subscribe before asking, so the resume signal cannot be missed.
@@ -74,10 +112,16 @@ impl Power for LogindPower {
                 let after = read_u64(SUSPEND_SUCCESS.as_ref());
                 return Ok(match (before, after) {
                     (Some(b), Some(a)) if a == b => SuspendOutcome::Failed,
+                    _ if alarm.as_ref().is_some_and(rang) => SuspendOutcome::Alarm,
                     _ => SuspendOutcome::Resumed,
                 });
             }
         }
         Err(io::Error::other("logind signal stream ended before resume"))
+    }
+
+    fn power_off(&mut self) -> io::Result<()> {
+        self.manager()?.call_method("PowerOff", &(false,)).map_err(to_io)?;
+        Ok(())
     }
 }

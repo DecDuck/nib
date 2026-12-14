@@ -27,6 +27,10 @@ pub enum Preview {
     /// Rendered on the preview thread; the card shows the icon (or the last
     /// preview) until it arrives. The same `key` is not rendered twice.
     Later { key: PreviewKey, render: Render },
+    /// Like `Now`, but rendered only when `key` changes: the lists are
+    /// refilled on every navigation, and a notebook's preview means loading
+    /// the whole file.
+    Kept { key: PreviewKey, render: Box<dyn FnOnce(&crate::store::Library) -> SharedPixelBuffer<Rgba8Pixel>> },
 }
 
 /// What a slow preview shows: a new modified time or `variant` (e.g. the
@@ -71,6 +75,8 @@ type Done = (String, PreviewKey, Option<SharedPixelBuffer<Rgb8Pixel>>);
 pub struct Previews {
     /// `None`: the file couldn't be previewed (not asked again).
     cache: HashMap<String, (PreviewKey, Option<Image>)>,
+    /// [`Preview::Kept`] ones, as shown.
+    kept: HashMap<String, (PreviewKey, Image)>,
     asked: HashMap<String, PreviewKey>,
     batch: Vec<Job>,
     worker: Option<(Sender<Vec<Job>>, Receiver<Vec<Done>>)>,
@@ -91,6 +97,19 @@ impl Previews {
             self.batch.push(Job { path: path.to_owned(), key, render });
         }
         cached.and_then(|(_, image)| image.clone()).unwrap_or_default()
+    }
+
+    /// A [`Preview::Kept`]: the one made for `key`, or a new one. The same
+    /// image each time, so a list refilled with it doesn't repaint it.
+    pub fn kept(&mut self, path: &str, key: PreviewKey, render: impl FnOnce() -> SharedPixelBuffer<Rgba8Pixel>) -> Image {
+        if let Some((k, image)) = self.kept.get(path)
+            && *k == key
+        {
+            return image.clone();
+        }
+        let image = now(render());
+        self.kept.insert(path.to_owned(), (key, image.clone()));
+        image
     }
 
     /// Hand what [`get`](Self::get) asked for to the worker.

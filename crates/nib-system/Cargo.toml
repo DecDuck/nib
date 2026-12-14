@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Paper Pro system services: frontlight, battery, suspend, Wi-Fi. Sysfs, logind and NetworkManager, with fakes for the simulator."
+description = "Paper Pro system services: frontlight, battery, suspend, Wi-Fi, the passcode, disk space. Sysfs, logind and NetworkManager, with fakes for the simulator."
 
 [features]
-# Suspend through systemd-logind over D-Bus (device builds).
+# Suspend and power off through systemd-logind over D-Bus, and the wake-up
+# alarm (a timerfd), on device builds.
 logind = ["dep:zbus"]
 # Wi-Fi through NetworkManager over D-Bus (device builds).
 networkmanager = ["dep:zbus", "dep:serde"]
@@ -15,3 +16,7 @@ networkmanager = ["dep:zbus", "dep:serde"]
 [dependencies]
 serde = { version = "1", optional = true }
 zbus = { version = "5", optional = true, default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(unix)'.dependencies]
+# statvfs (disk space), and the wake-up alarm's timerfd (logind).
+libc = "0.2"

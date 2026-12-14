@@ -1,11 +1,12 @@
 // Full settings: categories on the left, the chosen category on the right.
-// Light, battery, Wi-Fi, file types, the Ask brush's handwriting and the
-// account are live; the rest are placeholders. An app's own settings are its
+// Every pane is live; rows without a control only tell (a fixed setting, the
+// device). An app's own settings are its
 // pane (ui/apps/<id>/), placed here.
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
-import { BatteryGlyph, LevelBar, ListRow, SectionHeader, Toggle } from "widgets.slint";
-import { Shell, Account } from "data.slint";
+import { BatteryGlyph, LevelBar, ListRow, SectionHeader, TextButton } from "widgets.slint";
+import { Shell, Account, PowerUi, Update, StorageUi } from "data.slint";
+import { PasscodePane } from "passcode.slint";
 import { WifiPane } from "wifi.slint";
 import { AccountPane } from "account.slint";
 import { HandPane } from "apps/notebook/hand.slint";
@@ -18,12 +19,13 @@ component Row inherits Rectangle {
     in property <string> detail;
     height: Theme.row-detail;
     HorizontalLayout {
-        spacing: 12px;
+        spacing: 16px;
         VerticalLayout {
             alignment: center;
+            spacing: 3px;
             horizontal-stretch: 1;
             Text { text: root.title; font-size: Theme.font-body; }
-            if root.detail != "": Text { text: root.detail; font-size: Theme.font-small; color: Theme.muted; }
+            if root.detail != "": Text { text: root.detail; font-size: Theme.font-small; color: Theme.muted; wrap: word-wrap; }
         }
         VerticalLayout {
             alignment: center;
@@ -38,6 +40,142 @@ component Value inherits Text {
     color: Theme.muted;
 }
 
+struct SleepChoice { label: string, minutes: int, }
+
+/// Settings > Sleep & power: when to sleep, ticked (it isn't shown anywhere
+/// else), and when the tablet turns itself off.
+component SleepPane inherits VerticalLayout {
+    property <[SleepChoice]> choices: [
+        { label: "After 5 minutes", minutes: 5 },
+        { label: "After 10 minutes", minutes: 10 },
+        { label: "After 15 minutes", minutes: 15 },
+        { label: "After 30 minutes", minutes: 30 },
+        { label: "After 1 hour", minutes: 60 },
+        { label: "Never", minutes: 0 },
+    ];
+    alignment: start;
+    SectionHeader { text: "SLEEP WHEN NOTHING IS TOUCHED"; }
+    for c in root.choices: Rectangle {
+        height: Theme.row;
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: c.label; font-size: Theme.font-body; vertical-alignment: center; horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                width: 24px;
+                if PowerUi.sleep-minutes == c.minutes: Icon { name: "check"; size: 20px; }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        TouchArea { clicked => { PowerUi.sleep-minutes-picked(c.minutes); } }
+    }
+    Rectangle { height: Theme.section - 12px; }
+    SectionHeader { text: "LOW BATTERY"; }
+    Row {
+        title: "Turns off at " + PowerUi.off-percent + "%";
+        detail: "On battery, so it never runs flat. Asleep, it wakes to check now and then.";
+    }
+}
+
+/// Settings > Storage: the disk (free, used, a bar), then what of nib's
+/// library takes the room, kind by kind, and the Trash.
+component StoragePane inherits VerticalLayout {
+    callback empty-trash();
+    alignment: start;
+    // Each time the pane opens: files may have come and gone.
+    init => { StorageUi.check(); }
+    if StorageUi.known: VerticalLayout {
+        spacing: 6px;
+        Text { text: StorageUi.free + " free"; font-size: 40px; font-weight: 800; }
+        Text { text: StorageUi.used + " of " + StorageUi.total + " used"; font-size: Theme.font-body; color: Theme.muted; }
+        Rectangle { height: 14px; }
+        // How full: a filled track, like the light level but not a control.
+        Rectangle {
+            height: 20px;
+            border-radius: Theme.radius-small;
+            border-width: Theme.stroke;
+            border-color: Theme.ink;
+            Rectangle {
+                x: 4px;
+                y: 4px;
+                height: parent.height - 8px;
+                width: max(parent.height - 8px, (parent.width - 8px) * clamp(StorageUi.used-fraction, 0, 1));
+                border-radius: 4px;
+                background: Theme.ink;
+            }
+        }
+    }
+    if !StorageUi.known: Text { text: "The disk's free space can't be read here."; font-size: Theme.font-body; color: Theme.muted; }
+    Rectangle { height: Theme.section; }
+    HorizontalLayout {
+        SectionHeader { text: "NIB'S FILES"; horizontal-stretch: 1; }
+        Text { text: StorageUi.library; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
+    }
+    for r in StorageUi.rows: Rectangle {
+        height: Theme.row-detail;
+        HorizontalLayout {
+            spacing: 18px;
+            VerticalLayout { alignment: center; Icon { name: r.icon; size: 24px; } }
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                Text { text: r.label; font-size: Theme.font-body; }
+                Text { text: r.detail; font-size: Theme.font-small; color: Theme.muted; }
+            }
+            Text { text: r.size; font-size: Theme.font-body; color: Theme.muted; vertical-alignment: center; }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    }
+    Rectangle {
+        height: Theme.row-detail;
+        HorizontalLayout {
+            spacing: 18px;
+            VerticalLayout { alignment: center; Icon { name: "trash"; size: 24px; } }
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                Text { text: "Trash"; font-size: Theme.font-body; }
+                Text {
+                    text: StorageUi.trash-files == 0 ? "Empty" : StorageUi.trash-files + (StorageUi.trash-files == 1 ? " file · " : " files · ") + StorageUi.trash-size;
+                    font-size: Theme.font-small;
+                    color: Theme.muted;
+                }
+            }
+            if StorageUi.trash-files > 0: VerticalLayout {
+                alignment: center;
+                TextButton { text: "Empty trash"; clicked => { root.empty-trash(); } }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    }
+}
+
+/// Settings > About, with the software update: nib's build, and the
+/// server's when it is another, to install with one tap.
+component AboutPane inherits VerticalLayout {
+    in property <string> backend;
+    alignment: start;
+    // Each time the pane opens: what the server has may have changed.
+    init => { Update.check(); }
+    Row { title: "nib"; Value { text: Update.installed; } }
+    Row {
+        title: "Software update";
+        detail: Update.detail;
+        if Update.action != "": TextButton { text: Update.action; clicked => { Update.act(); } }
+    }
+    Row { title: "Device"; Value { text: "reMarkable Paper Pro"; } }
+    Row { title: "Display"; Value { text: "1620 x 2160 colour e-ink"; } }
+    Row { title: "Display backend"; Value { text: root.backend; } }
+    Row {
+        title: "nib server";
+        detail: Account.state == "signed-in" ? Account.email : "";
+        Value { text: Account.state == "signed-in" ? Account.server : "Not signed in"; }
+    }
+    Row { title: "Licences"; detail: "Inter: SIL Open Font License · Heroicons: MIT"; }
+}
+
 export component SettingsPage inherits Rectangle {
     in-out property <int> section: 1;
     in property <int> battery-percent;
@@ -47,6 +185,8 @@ export component SettingsPage inherits Rectangle {
     in property <string> backend;
     callback light-step(int);
     callback light-set(int);
+    /// Storage's Empty trash: asks first (the files page's confirm dialog).
+    callback empty-trash();
 
     property <[Category]> categories: [
         { name: "Wi-Fi", icon: "wifi" },
@@ -57,25 +197,31 @@ export component SettingsPage inherits Rectangle {
         { name: "Storage", icon: "storage" },
         { name: "File types", icon: "doc" },
         { name: "Sync & account", icon: "cloud" },
+        { name: "Passcode", icon: "lock" },
         { name: "About", icon: "info" },
     ];
 
     HorizontalLayout {
+        // White, like the pane: a grey column would be dithered.
         Rectangle {
-            width: 250px;
-            background: Theme.fill;
+            width: 264px;
             VerticalLayout {
-                padding-top: Theme.pad;
+                padding-top: Theme.pad + 8px;
+                padding-left: Theme.pad - 8px;
+                padding-right: 8px;
                 alignment: start;
                 HorizontalLayout {
-                    padding-left: Theme.pad;
-                    height: 52px;
+                    padding-left: 8px;
+                    height: 72px;
                     Text { text: "Settings"; font-size: Theme.font-title; font-weight: 800; vertical-alignment: center; }
                 }
+                Rectangle { height: Theme.gap; }
                 for c[i] in root.categories: ListRow {
+                    height: 56px;
                     icon: c.icon;
                     title: c.name;
                     divider: false;
+                    inset: 4px;
                     clicked => { root.section = i; }
                 }
             }
@@ -84,15 +230,17 @@ export component SettingsPage inherits Rectangle {
 
         VerticalLayout {
             padding: Theme.pad + 4px;
+            padding-top: Theme.pad + 8px;
             spacing: 0;
             alignment: start;
             Text {
                 text: root.categories[root.section].name;
-                font-size: Theme.font-large;
+                font-size: 28px;
                 font-weight: 800;
-                height: 48px;
+                height: 72px;
                 vertical-alignment: center;
             }
+            Rectangle { height: Theme.gap; }
 
             if root.section == 0: WifiPane { }
 
@@ -103,17 +251,16 @@ export component SettingsPage inherits Rectangle {
                     step(d) => { root.light-step(d); }
                     set(v) => { root.light-set(v); }
                 }
-                Rectangle { height: 8px; }
-                Row { title: "Automatic light"; detail: "Not available yet"; Toggle { } }
-                Row { title: "Full refresh"; detail: "Clear ghosting every N page turns"; Value { text: "Every 6"; } }
+                Rectangle { height: Theme.gap; }
+                Row { title: "Full refresh"; detail: "The reader clears ghosting with a flash every few page turns"; Value { text: "Every 6"; } }
                 Row { title: "Interface scale"; detail: "Text and controls size"; Value { text: "100%"; } }
                 Row { title: "Orientation"; Value { text: "Portrait"; } }
             }
 
             if root.section == 2: VerticalLayout {
                 HorizontalLayout {
-                    spacing: 16px;
-                    height: 76px;
+                    spacing: 20px;
+                    height: 96px;
                     VerticalLayout { alignment: center; BatteryGlyph { percent: root.battery-percent; charging: root.battery-charging; } }
                     Text { text: root.battery-percent + "%"; font-size: 44px; font-weight: 800; vertical-alignment: center; }
                     Text {
@@ -123,13 +270,12 @@ export component SettingsPage inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
-                Row { title: "Show percentage"; Toggle { on: true; } }
-                Row { title: "Battery saver"; detail: "Lower light and sync less below 20%"; Toggle { } }
-                Row { title: "Health"; Value { text: "Good"; } }
             }
 
             // Which app opens each file type (src/apps/).
             if root.section == 3: HandPane { }
+
+            if root.section == 4: SleepPane { }
 
             if root.section == 6: VerticalLayout {
                 for t in Shell.file-types: Row {
@@ -141,30 +287,11 @@ export component SettingsPage inherits Rectangle {
 
             if root.section == 7: AccountPane { }
 
-            if root.section == 8: VerticalLayout {
-                Row { title: "Device"; Value { text: "reMarkable Paper Pro"; } }
-                Row { title: "Display"; Value { text: "1620 x 2160 colour e-ink"; } }
-                Row { title: "Shell"; Value { text: "nib 0.1"; } }
-                Row { title: "Display backend"; Value { text: root.backend; } }
-                Row {
-                    title: "nib server";
-                    detail: Account.state == "signed-in" ? Account.email : "";
-                    Value { text: Account.state == "signed-in" ? Account.server : "Not signed in"; }
-                }
-                Row { title: "Licences"; Icon { name: "chevron-right"; size: 20px; } }
-            }
+            if root.section == 8: PasscodePane { }
 
-            if root.section == 4 || root.section == 5: VerticalLayout {
-                spacing: 12px;
-                padding-top: 48px;
-                HorizontalLayout { alignment: center; Icon { name: root.categories[root.section].icon; size: 64px; color: Theme.muted; } }
-                Text {
-                    text: root.categories[root.section].name + " settings go here.";
-                    font-size: Theme.font-body;
-                    color: Theme.muted;
-                    horizontal-alignment: center;
-                }
-            }
+            if root.section == 9: AboutPane { backend: root.backend; }
+
+            if root.section == 5: StoragePane { empty-trash => { root.empty-trash(); } }
         }
     }
 }

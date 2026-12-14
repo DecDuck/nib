@@ -7,6 +7,9 @@
 //! `<question>` tags; that part is kept for the thread, not sent to the
 //! tablet.
 //!
+//! With an Outline wiki set up (`outline.rs`), the model can also look things
+//! up in it.
+//!
 //! `POST /ask` is not in the OpenAPI spec (the generated client can't read a
 //! stream): it takes [`AskRequest`] and answers `application/x-ndjson`, one
 //! object per line: `{"text": "..."}` as the reply comes, then `{"done":
@@ -24,7 +27,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::ai::{Prompt, Turn};
+use crate::ai::{Message, Part, Role, Said};
 use crate::auth::CurrentUser;
 use crate::error::ApiError;
 use crate::models::{AiModels, SetModelRequest};
@@ -51,6 +54,11 @@ symbols, tables, code blocks or emoji, only characters found on a keyboard. Keep
 the question asks for more; they can always ask a follow-up. If you can't read the question, say so briefly and \
 ask them to write it again.";
 
+const LOOKUP: &str = "\n\n\
+The person keeps notes in a wiki (Outline). When the question may be answered there (people, places, events, \
+plans, anything they would have written down), look it up first with search_notes and read_note, and answer from \
+what the notes say, naming the documents you used. Use the tools before writing anything but the <question> part.";
+
 #[derive(Debug, Deserialize)]
 pub struct AskRequest {
     /// The notebook's or document's thread id.
@@ -63,7 +71,7 @@ pub struct AskRequest {
     pub image: String,
 }
 
-async fn chosen(state: &AppState, user: Uuid) -> Result<Option<String>, ApiError> {
+pub(crate) async fn chosen(state: &AppState, user: Uuid) -> Result<Option<String>, ApiError> {
     Ok(sqlx::query_scalar!("select ai_model from users where id = $1", user).fetch_one(&state.db).await?)
 }
 
@@ -120,24 +128,43 @@ pub async fn ask(State(state): State<AppState>, me: CurrentUser, Json(req): Json
     .fetch_all(&state.db)
     .await?;
     earlier.reverse();
-    let history: Vec<Turn> = earlier
-        .into_iter()
-        .map(|e| Turn {
-            user: format!("(A question handwritten earlier{}; its page isn't shown again.)", on_page(e.page)),
-            assistant: format!("<question>{}</question>\n{}", e.question, e.reply),
-        })
-        .collect();
+    let mut messages = Vec::new();
+    for e in earlier {
+        messages.push(Message::text(
+            Role::User,
+            format!("(A question handwritten earlier{}; its page isn't shown again.)", on_page(e.page)),
+        ));
+        messages.push(Message::text(Role::Assistant, format!("<question>{}</question>\n{}", e.question, e.reply)));
+    }
     let text = format!("This is {document:?}{}. Answer the question in the red box.", on_page(req.page));
+    messages.push(Message::user(vec![Part::Image(req.image), Part::Text(text)]));
+    let outline = state.outline.clone();
+    let system = if outline.is_some() { format!("{SYSTEM}{LOOKUP}") } else { SYSTEM.to_string() };
+    let tools = if outline.is_some() { crate::outline::Outline::tools() } else { Vec::new() };
 
     let (lines_tx, lines_rx) = mpsc::channel::<Bytes>(64);
     tokio::spawn(async move {
-        let (text_tx, mut text_rx) = mpsc::channel::<String>(64);
-        let prompt = Prompt { system: SYSTEM, history: &history, text: &text, png_base64: &req.image };
-        let asking = state.ai.stream(&model, &prompt, text_tx);
+        let (said_tx, mut said_rx) = mpsc::channel::<Said>(64);
+        let run = move |name: String, input: serde_json::Value| {
+            let outline = outline.clone();
+            Box::pin(async move {
+                let outline = outline.ok_or("there are no tools")?;
+                outline.run_tool(&name, &input).await.map(|(text, _)| text)
+            }) as futures::future::BoxFuture<'static, Result<String, String>>
+        };
+        let asking = state.ai.converse(&model, &system, messages, &tools, &run, said_tx);
         let forwarding = async {
             let mut reading = Reading::default();
-            while let Some(delta) = text_rx.recv().await {
-                let shown = reading.push(&delta);
+            while let Some(said) = said_rx.recv().await {
+                let shown = match said {
+                    Said::Text(t) => reading.push(&t),
+                    // Before a lookup: only the question's reading is kept.
+                    Said::Aside(t) => {
+                        reading.aside(&t);
+                        continue;
+                    }
+                    Said::Tool { .. } => continue,
+                };
                 if !shown.is_empty() && lines_tx.send(line(json!({ "text": shown }))).await.is_err() {
                     return None;
                 }
@@ -230,6 +257,14 @@ impl Reading {
         self.add_reply(&rest)
     }
 
+    /// Take text the model wrote before using a tool: its reading of the
+    /// question, if it is there, but none of it is reply.
+    fn aside(&mut self, text: &str) {
+        let had = self.reply.len();
+        self.push(text);
+        self.reply.truncate(had);
+    }
+
     fn add_reply(&mut self, text: &str) -> String {
         let text = if self.reply.is_empty() { text.trim_start() } else { text };
         self.reply.push_str(text);
@@ -260,6 +295,15 @@ mod tests {
         assert_eq!(q, "What is 2+2?");
         assert_eq!(reply, "It's 4.");
         assert_eq!(shown, "It's 4.");
+    }
+
+    #[test]
+    fn asides_keep_only_the_reading() {
+        let mut r = Reading::default();
+        r.aside("<question>Who is Vex?</question> Let me check your notes.");
+        let shown = r.push("Vex is a rogue.");
+        assert_eq!(r.finish(), ("Who is Vex?".to_string(), "Vex is a rogue.".to_string()));
+        assert_eq!(shown, "Vex is a rogue.");
     }
 
     #[test]

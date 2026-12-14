@@ -65,6 +65,17 @@ fn update_state(ui: &AppWindow, services: &Shared) {
     if net.get_reason() != reason.as_str() {
         net.set_reason(reason.into());
     }
+    let address = match name {
+        "connected" => services.borrow_mut().wifi.address().unwrap_or_else(|e| {
+            eprintln!("nib-tablet: Wi-Fi address unavailable: {e}");
+            None
+        }),
+        _ => None,
+    }
+    .unwrap_or_default();
+    if net.get_address() != address.as_str() {
+        net.set_address(address.into());
+    }
 }
 
 fn update_list(ui: &AppWindow, services: &Shared, poll: &mut Poll) {

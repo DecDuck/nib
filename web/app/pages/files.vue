@@ -20,7 +20,11 @@ useLive(() => refresh())
 
 const folder = computed(() => typeof route.query.path === 'string' ? route.query.path : '')
 const entries = computed(() => data.value?.entries ?? [])
-const paths = computed(() => new Set(entries.value.map(e => e.path)))
+const byPath = computed(() => new Map(entries.value.map(e => [e.path, e])))
+const paths = computed(() => new Set(byPath.value.keys()))
+
+// Cards with previews, or the table. The button shows the other one.
+const view = useCookie<'grid' | 'list'>('nib_files_view', { default: () => 'grid', sameSite: 'lax' })
 
 function parentOf(path: string) {
   const i = path.lastIndexOf('/')
@@ -39,17 +43,31 @@ function extOf(name: string) {
 function isNotes(e: SyncEntry) {
   return e.kind === 'file' && e.path.endsWith(SIDECAR) && paths.value.has(e.path.slice(0, -SIDECAR.length))
 }
+/** A document's notes, if it has any. */
+function notesOf(e: SyncEntry) {
+  return e.kind === 'file' ? byPath.value.get(e.path + SIDECAR) : undefined
+}
 
 const TYPES: Record<string, { label: string, icon: string }> = {
   ink: { label: 'Notebook', icon: 'i-lucide-notebook-pen' },
+  map: { label: 'Map', icon: 'i-lucide-map' },
   pdf: { label: 'PDF', icon: 'i-lucide-file-text' },
-  epub: { label: 'EPUB', icon: 'i-lucide-book-open' }
+  epub: { label: 'EPUB', icon: 'i-lucide-book-open' },
+  ...Object.fromEntries(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'tif', 'tiff'].map(ext => [ext, { label: 'Image', icon: 'i-lucide-image' }]))
 }
 function typeOf(e: SyncEntry) {
   if (e.kind === 'folder') return { label: 'Folder', icon: 'i-lucide-folder' }
   const ext = extOf(nameOf(e.path))
   return TYPES[ext] ?? { label: ext ? ext.toUpperCase() : 'File', icon: 'i-lucide-file' }
 }
+/** Files the viewer shows (/view): the kinds the server draws. */
+function viewable(e: SyncEntry) {
+  return e.kind === 'file' && extOf(nameOf(e.path)) in TYPES
+}
+function viewOf(e: SyncEntry) {
+  return { path: '/view', query: { path: e.path } }
+}
+
 /** As the tablet shows it: a file without its extension. */
 function shown(e: SyncEntry) {
   const name = nameOf(e.path)
@@ -104,13 +122,25 @@ function failed(err: unknown) {
   toast.add({ title: errorMessage(err), color: 'error', icon: 'i-lucide-circle-alert' })
 }
 
+const exportMap = useMapExport()
+
 function download(e: SyncEntry) {
   window.location.href = `/api/files/download?path=${encodeURIComponent(e.path)}`
 }
 
 function actions(e: SyncEntry): DropdownMenuItem[][] {
   const open: DropdownMenuItem[] = e.kind === 'file'
-    ? [{ label: 'Download', icon: 'i-lucide-download', onSelect: () => download(e) }]
+    ? [
+        ...(viewable(e) ? [{ label: 'Open', icon: 'i-lucide-eye', to: viewOf(e) }] : []),
+        { label: 'Download', icon: 'i-lucide-download', onSelect: () => download(e) },
+        ...(extOf(nameOf(e.path)) === 'map'
+          ? [{
+              label: 'Export PNG',
+              icon: 'i-lucide-image-down',
+              children: [MAP_SCALES.map(s => ({ label: s.label, onSelect: () => exportMap(e.path, s.scale) }))]
+            }]
+          : [])
+      ]
     : [{ label: 'Open', icon: 'i-lucide-folder-open', to: { path: '/files', query: { path: e.path } } }]
   return [
     open,
@@ -260,6 +290,13 @@ async function remove() {
         </template>
         <template #right>
           <UButton
+            :icon="view === 'grid' ? 'i-lucide-list' : 'i-lucide-layout-grid'"
+            :aria-label="view === 'grid' ? 'Show as a list' : 'Show as cards'"
+            color="neutral"
+            variant="ghost"
+            @click="view = view === 'grid' ? 'list' : 'grid'"
+          />
+          <UButton
             label="New folder"
             icon="i-lucide-folder-plus"
             color="neutral"
@@ -305,7 +342,81 @@ async function remove() {
           <template #fallback>
             <USkeleton class="h-48 w-full" />
           </template>
+          <div
+            v-if="view === 'grid' && rows.length"
+            class="grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-x-4 gap-y-5"
+          >
+            <div
+              v-for="e in rows"
+              :key="e.path"
+              class="flex min-w-0 flex-col gap-2"
+            >
+              <NuxtLink
+                v-if="e.kind === 'folder'"
+                :to="{ path: '/files', query: { path: e.path } }"
+                :aria-label="`Open ${shown(e)}`"
+              >
+                <FilePreview
+                  :entry="e"
+                  :icon="typeOf(e).icon"
+                />
+              </NuxtLink>
+              <NuxtLink
+                v-else-if="viewable(e)"
+                :to="viewOf(e)"
+                :aria-label="`Open ${shown(e)}`"
+              >
+                <FilePreview
+                  :entry="e"
+                  :icon="typeOf(e).icon"
+                  :notes="notesOf(e)?.hash"
+                />
+              </NuxtLink>
+              <FilePreview
+                v-else
+                :entry="e"
+                :icon="typeOf(e).icon"
+              />
+              <div class="flex items-start gap-1">
+                <div class="min-w-0 flex-1">
+                  <NuxtLink
+                    v-if="e.kind === 'folder' || viewable(e)"
+                    :to="e.kind === 'folder' ? { path: '/files', query: { path: e.path } } : viewOf(e)"
+                    class="block truncate text-sm font-medium text-highlighted hover:underline"
+                    :title="shown(e)"
+                  >
+                    {{ shown(e) }}
+                  </NuxtLink>
+                  <p
+                    v-else
+                    class="truncate text-sm font-medium text-highlighted"
+                    :title="shown(e)"
+                  >
+                    {{ shown(e) }}
+                  </p>
+                  <p class="truncate text-xs text-muted">
+                    {{ typeOf(e).label }}<template v-if="notesOf(e)">
+                      · Notes
+                    </template>
+                  </p>
+                </div>
+                <UDropdownMenu
+                  :items="actions(e)"
+                  :content="{ align: 'end' }"
+                >
+                  <UButton
+                    icon="i-lucide-ellipsis"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    :aria-label="`Actions for ${shown(e)}`"
+                  />
+                </UDropdownMenu>
+              </div>
+            </div>
+          </div>
           <UTable
+            v-else
             :data="rows"
             :columns="columns"
             :loading="status === 'pending'"
@@ -330,7 +441,17 @@ async function remove() {
                   :name="typeOf(row.original).icon"
                   class="size-5 shrink-0"
                 />
-                <span class="font-medium text-highlighted">{{ shown(row.original) }}</span>
+                <NuxtLink
+                  v-if="viewable(row.original)"
+                  :to="viewOf(row.original)"
+                  class="font-medium text-highlighted hover:underline"
+                >
+                  {{ shown(row.original) }}
+                </NuxtLink>
+                <span
+                  v-else
+                  class="font-medium text-highlighted"
+                >{{ shown(row.original) }}</span>
                 <UBadge
                   v-if="paths.has(row.original.path + SIDECAR)"
                   label="Notes"

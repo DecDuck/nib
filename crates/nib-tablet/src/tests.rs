@@ -65,6 +65,68 @@ impl Display for MemDisplay {
     }
 }
 
+/// The unlock screen's pad, in panel pixels: its centred 3 x 4 round keys,
+/// below fixed-height rows (`ui/passcode.slint`). Keys 0-9; 10 is
+/// backspace, 11 the finishing ✓.
+fn pad_key(key: u8) -> (f32, f32) {
+    let (row, col) = match key {
+        0 => (3, 1),
+        10 => (3, 2), // backspace
+        11 => (3, 0), // finish
+        k => ((k - 1) / 3, (k - 1) % 3),
+    };
+    // Rows (`UnlockPage`): mark 56, 14, "nib" 40, 56, title 30, 6, message
+    // 44, 28, dots 40, 44, pad 294, 44, link 44; centred in 1080. Keys 60
+    // across, 28 apart sideways and 18 down: the pad is 236 wide.
+    let rows = [56.0, 14.0, 40.0, 56.0, 30.0, 6.0, 44.0, 28.0, 40.0, 44.0, 294.0, 44.0, 44.0];
+    let top = (1080.0 - rows.iter().sum::<f32>()) / 2.0;
+    let pad_y = top + rows[..10].iter().sum::<f32>();
+    let x = (810.0 - 236.0) / 2.0 + col as f32 * 88.0 + 30.0;
+    let y = pad_y + row as f32 * 78.0 + 30.0;
+    (x * 2.0, y * 2.0)
+}
+
+/// Woken from sleep, behind the passcode: type `pin` on the pad (laid out
+/// as at boot), then wait for the key store's answer (a thread).
+fn wake_unlock(d: &mut MemDisplay, window: &MinimalSoftwareWindow, host: &app::UiHost, pin: &[u8]) {
+    assert!(app::LockUi::get(&host.ui).get_locked(), "woken behind the passcode");
+    run(d, window, host, pad_taps(pin, 0));
+    REAL_TIME.store(true, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..40 {
+        if !app::LockUi::get(&host.ui).get_locked() {
+            break;
+        }
+        run(d, window, host, vec![vec![]; 3]);
+    }
+    REAL_TIME.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Turns that tap `keys` on the unlock pad, then `idle` empty turns.
+fn pad_taps(keys: &[u8], idle: usize) -> Vec<Vec<InputEvent>> {
+    let mut script: Vec<Vec<InputEvent>> = keys
+        .iter()
+        .map(|&k| {
+            let (x, y) = pad_key(k);
+            vec![InputEvent::PointerDown { x, y }, InputEvent::PointerUp { x, y }]
+        })
+        .collect();
+    script.extend(std::iter::repeat_n(vec![], idle));
+    script
+}
+
+/// A lock with the fake passcode `pin`, `wrong` tries already used.
+fn test_lock(pin: &str, wrong: u32) -> crate::unlock::Lock {
+    let mut passcode = nib_system::FakePasscode::new(pin);
+    passcode.wrong = wrong;
+    crate::unlock::Lock { passcode: Box::new(passcode), home_ready: Box::new(|| true), release: Box::new(|_| Ok(1)), power_off: Box::new(|| {}) }
+}
+
+/// Run the boot's passcode screen through `script`.
+fn unlock(d: &mut MemDisplay, window: &MinimalSoftwareWindow, lock: crate::unlock::Lock, script: Vec<Vec<InputEvent>>) -> crate::unlock::Outcome {
+    d.script = script;
+    crate::unlock::run(d, window, lock).unwrap()
+}
+
 #[test]
 fn ui_frames_and_pen_ink() {
     let mut display = MemDisplay {
@@ -74,6 +136,35 @@ fn ui_frames_and_pen_ink() {
         session: None,
     };
     let window = platform::NibPlatform::install(PANEL).unwrap();
+
+    // The boot's passcode screen comes first, on the same window.
+    use crate::unlock::Outcome;
+    let d = &mut display;
+    let first = unlock(d, &window, test_lock("1234", 0), vec![vec![]]);
+    assert_eq!(first, Outcome::Quit, "the script ran out");
+    assert_eq!(d.presents.first().map(|p| p.1), Some(Refresh::Full), "the screen replaces what was on the glass");
+    d.presents.clear();
+    // Wrong (sent once the 4th digit is in), then right.
+    let script = [pad_taps(&[1, 1, 1, 1], 3), pad_taps(&[1, 2, 3, 4], 4)].concat();
+    assert_eq!(unlock(d, &window, test_lock("1234", 0), script), Outcome::Unlocked);
+    let fulls = d.presents.iter().filter(|p| p.1 == Refresh::Full).count();
+    assert!(fulls == 1 && d.presents.len() > 4, "after the first frame, digits and answers are partial refreshes: {:?}", d.presents);
+    // Typed digits only fill dots: those go out with the fast waveform.
+    d.presents.clear();
+    assert_eq!(unlock(d, &window, test_lock("12345678", 0), pad_taps(&[1, 2, 3], 1)), Outcome::Quit);
+    let fast = d.presents.iter().filter(|p| p.1 == Refresh::Fast).count();
+    assert!(fast >= 3, "each dot is a fast refresh: {:?}", d.presents);
+    // A typo taken back, and Unlock tapped.
+    assert_eq!(unlock(d, &window, test_lock("1234", 0), pad_taps(&[1, 2, 9, 10, 3, 4], 4)), Outcome::Unlocked);
+    // Locked: only xochitl (with the PUK) opens it; the pad is gone.
+    let locked = unlock(d, &window, test_lock("1234", nib_system::FakePasscode::TRIES), pad_taps(&[1, 2, 3, 4], 4));
+    assert_eq!(locked, Outcome::Quit, "a locked key store takes no passcode");
+    // No passcode set: xochitl unlocks, without showing anything.
+    d.presents.clear();
+    assert_eq!(unlock(d, &window, test_lock("", 0), vec![vec![]]), Outcome::Xochitl);
+    assert!(d.presents.is_empty());
+    d.presents.clear();
+
     let host = app::build("test", crate::services::Services::fake(), crate::store::tests::temp_library("ui")).unwrap();
     host.ui.show().unwrap();
 
@@ -150,6 +241,85 @@ fn ui_frames_and_pen_ink() {
     assert!(cycle.iter().all(|&(_, f)| f != Refresh::Fast), "no ink while asleep");
     assert!(!host.ui.get_sleeping());
     assert_eq!(host.services.borrow().frontlight.percent().unwrap(), 40, "light restored on wake");
+    // Woken: the passcode first. No ink, no quick actions until it's typed;
+    // a wrong one says so; the right one opens what was there.
+    let lock = app::LockUi::get(&host.ui);
+    assert!(lock.get_locked() && !host.ui.get_canvas_live(), "the passcode, over a dead canvas");
+    let behind = run(d, &window, &host, vec![
+        vec![InputEvent::PenDown { x: cx, y: cy + 300.0, pressure: 0.5, eraser: false }, InputEvent::PenMove { x: cx + 40.0, y: cy + 300.0, pressure: 0.5 }, InputEvent::PenUp],
+        vec![InputEvent::PointerDown { x: 600.0, y: 20.0 }],
+        vec![InputEvent::PointerMove { x: 600.0, y: 140.0 }],
+        vec![InputEvent::PointerMove { x: 600.0, y: 260.0 }],
+        vec![InputEvent::PointerUp { x: 600.0, y: 260.0 }],
+    ]);
+    assert!(behind.iter().all(|&(_, f)| f != Refresh::Fast), "no ink behind the passcode");
+    assert!(!host.ui.get_quick_open(), "no quick actions behind the passcode");
+    wake_unlock(d, &window, &host, &[9, 9, 9, 9]);
+    assert!(lock.get_locked() && lock.get_message().contains("isn't"), "a wrong one: {}", lock.get_message());
+    assert!(lock.get_typed().is_empty(), "the digits go once checked");
+    wake_unlock(d, &window, &host, &[1, 2, 3, 4]);
+    assert!(!lock.get_locked(), "the right one unlocks");
+    // Changing the passcode is the same screen, full screen: the pad is where
+    // it is at boot, and its dots go out fast too.
+    let change = app::PasscodeUi::get(&host.ui);
+    change.invoke_open();
+    run(d, &window, &host, vec![vec![]]);
+    let typed = run(d, &window, &host, pad_taps(&[5], 2));
+    assert_eq!(change.get_typed(), "•", "the pad sits where the boot screen's does");
+    assert!(typed.iter().any(|p| p.1 == Refresh::Fast), "the dot is a fast refresh: {typed:?}");
+    change.invoke_cancel();
+    run(d, &window, &host, vec![vec![]]);
+
+    // Nothing touched for longer than Settings > Sleep & power says: asleep.
+    // "Never" never sleeps.
+    let power = app::PowerUi::get(&host.ui);
+    assert_eq!(power.get_sleep_minutes(), 15, "15 minutes until changed");
+    power.invoke_sleep_minutes_picked(0);
+    assert_eq!(host.library.library().setting("power.sleep-minutes").as_deref(), Some("0"), "saved");
+    d.session.as_mut().unwrap().untouched_for(Duration::from_secs(24 * 60 * 60));
+    run(d, &window, &host, vec![vec![]]);
+    assert!(!host.ui.get_sleeping(), "never");
+    power.invoke_sleep_minutes_picked(15);
+    d.session.as_mut().unwrap().untouched_for(Duration::from_secs(16 * 60));
+    let idle = run(d, &window, &host, vec![vec![]]);
+    assert!(host.ui.get_sleeping(), "idle for 16 minutes: asleep");
+    assert!(idle.iter().any(|&(r, f)| f == Refresh::Full && r.w == PANEL.0), "the sleep screen went out");
+    assert_eq!(host.services.borrow().frontlight.percent().unwrap(), 0);
+    run(d, &window, &host, vec![tap()]);
+    assert!(!host.ui.get_sleeping() && host.services.borrow().frontlight.percent().unwrap() == 40, "power wakes it");
+    wake_unlock(d, &window, &host, &[1, 2, 3, 4]);
+    d.session.as_mut().unwrap().untouched_for(Duration::from_secs(14 * 60));
+    run(d, &window, &host, vec![vec![InputEvent::PointerDown { x: 5.0, y: 1500.0 }, InputEvent::PointerUp { x: 5.0, y: 1500.0 }], vec![]]);
+    d.session.as_mut().unwrap().untouched_for(Duration::ZERO);
+    assert!(!host.ui.get_sleeping(), "a touch starts the time again");
+
+    // On battery and nearly empty: two checks in a row turn it off, behind
+    // the battery-empty screen. The simulator can't power off, so it quits.
+    let healthy = nib_system::FakeBattery::default();
+    let mut empty = nib_system::FakeBattery::default();
+    empty.status.percent = sleep_off_percent();
+    host.services.borrow_mut().battery = Box::new(empty);
+    d.session.as_mut().unwrap().check_battery_now();
+    run(d, &window, &host, vec![vec![], vec![]]);
+    assert!(!host.ui.get_battery_empty(), "one empty reading isn't enough");
+    d.session.as_mut().unwrap().check_battery_now();
+    let off = run(d, &window, &host, vec![vec![], vec![], vec![]]);
+    assert!(host.ui.get_battery_empty(), "turned off");
+    assert_eq!(off.last().map(|&(r, f)| (r.w, f)), Some((PANEL.0, Refresh::Full)), "the battery-empty screen is the last thing drawn");
+    assert_eq!(host.services.borrow().frontlight.percent().unwrap(), 0, "light off");
+    // Plugged in, it stays on however low.
+    let mut plugged = nib_system::FakeBattery::default();
+    (plugged.status.percent, plugged.status.plugged_in) = (1, true);
+    host.services.borrow_mut().battery = Box::new(plugged);
+    host.ui.set_battery_empty(false);
+    let _ = host.services.borrow_mut().frontlight.set_percent(40);
+    d.session = None;
+    for _ in 0..2 {
+        d.session.get_or_insert_with(|| event_loop::Session::new(PANEL)).check_battery_now();
+        run(d, &window, &host, vec![vec![]]);
+    }
+    assert!(!host.ui.get_battery_empty(), "plugged in");
+    host.services.borrow_mut().battery = Box::new(healthy);
 
     // Notebooks persist: draw in "Quick sheet", quit (which saves), and it
     // shows up in the library and reloads with its ink.
@@ -219,6 +389,196 @@ fn ui_frames_and_pen_ink() {
     host.library.refresh(&host.ui);
     let home: Vec<app::FileEntry> = app::Shell::get(&host.ui).get_home_files().iter().collect();
     assert!(home.iter().any(|f| f.name == "Notebook 1"), "the new notebook is listed");
+
+    // Outline: the pen writes in the field, fast; after a pause the strokes
+    // go to be read (here not signed in, so it says why) and are cleared.
+    host.ui.invoke_open(app::Entry { id: "outline".into(), name: "Outline".into(), icon: "doc-search".into(), kind: "app".into() });
+    run(d, &window, &host, vec![vec![], vec![]]);
+    let s = crate::platform::SCALE_FACTOR;
+    let (fx, fy) = (host.ui.get_outline_write_x() * s, host.ui.get_outline_write_y() * s);
+    let (fw, fh) = (host.ui.get_outline_write_width() * s, host.ui.get_outline_write_height() * s);
+    assert!(fw > 600.0 && fh > 120.0, "a field to write in: {fw}x{fh}");
+    let (wx, wy) = (fx + fw * 0.7, fy + fh / 2.0);
+    let mut stroke = vec![vec![InputEvent::PenDown { x: wx, y: wy, pressure: 0.5, eraser: false }]];
+    for i in 1..=10 {
+        stroke.push(vec![InputEvent::PenMove { x: wx + i as f32 * 8.0, y: wy + (i % 2) as f32 * 20.0, pressure: 0.5 }]);
+    }
+    stroke.push(vec![InputEvent::PenUp]);
+    let written = run(d, &window, &host, stroke);
+    // A point on the stroke (the fifth): its first dot goes with the placeholder.
+    let px = |d: &MemDisplay| d.pixels[(wy + 20.0) as usize * PANEL.0 as usize + (wx + 40.0) as usize];
+    assert_eq!(px(d), Bgrx::new(0, 0, 0), "the stroke is drawn");
+    let fast = written.iter().filter(|u| u.1 == Refresh::Fast).fold(DirtyRect::default(), |a, u| a.union(u.0));
+    assert!(fast.contains(wx + 40.0, wy + 20.0), "the ink goes out fast: {written:?}");
+    // The one other update is the placeholder stepping aside, clear of the ink.
+    assert!(written.iter().filter(|u| u.1 != Refresh::Fast).all(|u| !u.0.contains(wx + 40.0, wy + 20.0)), "{written:?}");
+    assert!(written.iter().all(|&(r, _)| r.y as f32 >= fy && (r.bottom() as f32) <= fy + fh), "all in the field: {written:?}");
+    assert!(app::OutlineUi::get(&host.ui).get_inking(), "the placeholder steps aside");
+    let outline = app::OutlineUi::get(&host.ui);
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while outline.get_hint().is_empty() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+        run(d, &window, &host, vec![vec![]]);
+    }
+    assert!(outline.get_hint().contains("isn't signed in"), "{}", outline.get_hint());
+    run(d, &window, &host, vec![vec![]]);
+    assert_eq!(px(d), Bgrx::WHITE, "the strokes read are cleared");
+    assert!(!outline.get_inking(), "and the placeholder is back");
+    // Off the field the pen is a finger: it taps Ask (the last button, at
+    // the page's right margin). With nothing written it says so.
+    let (ax, ay) = (PANEL.0 as f32 - 28.0 * s - 40.0, fy + fh / 2.0);
+    let pen_tap = vec![vec![InputEvent::PenDown { x: ax, y: ay, pressure: 0.5, eraser: false }], vec![InputEvent::PenUp], vec![]];
+    run(d, &window, &host, pen_tap.clone());
+    assert!(outline.get_hint().contains("question"), "{}", outline.get_hint());
+    assert_eq!(px(d), Bgrx::WHITE, "and leaves no ink");
+    outline.set_field("vex".into());
+    run(d, &window, &host, pen_tap);
+    assert_eq!((outline.get_view().as_str(), outline.get_title().as_str()), ("ask", "vex"), "the question is asked");
+
+    // Maps, from the launcher: a new map, all sea. The Land brush paints
+    // fast; on pen-up the bands are redrawn, the quality refresh that
+    // settles it, with the coast drawn round the land.
+    use crate::apps::map::Brush;
+    host.ui.invoke_open(app::Entry { id: "map".into(), name: "Maps".into(), icon: "map".into(), kind: "app".into() });
+    run(d, &window, &host, vec![vec![], vec![]]);
+    assert_eq!(host.ui.get_app(), "map");
+    let map_ui = app::MapUi::get(&host.ui);
+    let brush = |b: Brush| Brush::ALL.iter().position(|&o| o == b).unwrap() as i32;
+    map_ui.set_brush(brush(Brush::Land));
+    map_ui.set_size(1);
+    let stroke = |from: (f32, f32), to: (f32, f32)| {
+        let mut ev = vec![vec![InputEvent::PenDown { x: from.0, y: from.1, pressure: 0.5, eraser: false }]];
+        ev.extend((1..=12).map(|i| {
+            let t = i as f32 / 12.0;
+            vec![InputEvent::PenMove { x: from.0 + (to.0 - from.0) * t, y: from.1 + (to.1 - from.1) * t, pressure: 0.5 }]
+        }));
+        ev.push(vec![InputEvent::PenUp]);
+        ev.push(vec![]);
+        ev
+    };
+    let painted = run(d, &window, &host, stroke((500.0, 1000.0), (900.0, 1000.0)));
+    assert!(painted.iter().any(|u| u.1 == Refresh::Fast && u.0.contains(700.0, 1000.0)), "painted fast: {painted:?}");
+    assert!(painted.iter().any(|u| u.1 == Refresh::Full && u.0.contains(700.0, 1000.0)), "dried with a flash: {painted:?}");
+    assert!(!painted.iter().any(|u| u.1 == Refresh::Mono && u.0.contains(700.0, 1000.0)), "and no other refresh of it: {painted:?}");
+    let black = |d: &MemDisplay, x0: u32, x1: u32, y: u32| (x0..x1).filter(|&x| d.pixels[(y * PANEL.0 + x) as usize] == Bgrx::new(0, 0, 0)).count();
+    assert!(black(d, 380, 470, 1000) >= 2, "the coast and its ripples west of the land");
+    assert_eq!(black(d, 600, 800, 1000), 0, "inland is white");
+    let saved = || host.library.library().load_map("Map 1.map").unwrap();
+    assert!(saved().is_land(700.0, 1000.0), "saved");
+    // Mountains scattered over it.
+    map_ui.set_brush(brush(Brush::Mountains));
+    run(d, &window, &host, stroke((550.0, 1000.0), (850.0, 1000.0)));
+    assert!(!saved().symbols.is_empty(), "mountains");
+    assert!(black(d, 600, 800, 1000) > 0, "drawn");
+    // With Move on, a finger drags the map (and back).
+    map_ui.set_move_tool(true);
+    let drag = |from: f32, to: f32| {
+        let mut ev = vec![vec![InputEvent::PointerDown { x: from, y: 1300.0 }]];
+        ev.extend((1..=4).map(|i| vec![InputEvent::PointerMove { x: from + (to - from) * i as f32 / 4.0, y: 1300.0 }]));
+        ev.extend([vec![InputEvent::PointerUp { x: to, y: 1300.0 }], vec![], vec![]]);
+        ev
+    };
+    run(d, &window, &host, drag(600.0, 1000.0));
+    assert!(black(d, 780, 870, 1000) >= 2, "the coast moved right");
+    let longest = |d: &MemDisplay, x0: u32, x1: u32, y: u32| {
+        (x0..x1).fold((0, 0), |(run, best), x| if d.pixels[(y * PANEL.0 + x) as usize] == Bgrx::new(0, 0, 0) { (run + 1, best.max(run + 1)) } else { (0, best) }).1
+    };
+    assert!(longest(d, 380, 470, 1000) < 3, "and left the sea behind (a stipple dot is smaller than the coast)");
+    run(d, &window, &host, drag(1000.0, 600.0));
+    assert!(black(d, 380, 470, 1000) >= 2, "and back");
+    map_ui.set_move_tool(false);
+    // Zoomed out to 50 % about the middle of the screen, the coast is half
+    // as far from it; back at 100 % it is where it was.
+    map_ui.set_zoom(1);
+    let zoomed = run(d, &window, &host, vec![vec![], vec![]]);
+    assert!(zoomed.iter().any(|u| u.1 == Refresh::Full && u.0.w == PANEL.0), "zooming flashes the page: {zoomed:?}");
+    assert!(black(d, 600, 640, 1040) >= 1, "the coast at half the distance");
+    map_ui.set_zoom(2);
+    run(d, &window, &host, vec![vec![], vec![]]);
+    assert!(black(d, 380, 470, 1000) >= 2, "and back at 100 %");
+    // The pen taps the strip's eraser cell (it is a finger there): the
+    // eraser undoes the brush, Clear for the mountains, Sea for the land.
+    let (px, py) = ((PANEL.0 as f32) - (12.0 + 26.0) * s, (12.0 + 2.0 * 52.0 + 26.0) * s);
+    let tap_eraser = vec![vec![InputEvent::PenDown { x: px, y: py, pressure: 0.5, eraser: false }], vec![InputEvent::PenUp], vec![]];
+    run(d, &window, &host, tap_eraser.clone());
+    assert!(map_ui.get_erasing());
+    // Large, so it reaches mountains at the edge of the stroke that put
+    // them there (the map's seed, and so where they are, is new each run).
+    map_ui.set_size(2);
+    run(d, &window, &host, stroke((500.0, 1000.0), (900.0, 1000.0)));
+    assert!(saved().symbols.is_empty(), "the mountains cleared: {:?}", saved().symbols);
+    assert!(saved().is_land(700.0, 1000.0), "the land left");
+    map_ui.set_brush(brush(Brush::Land));
+    run(d, &window, &host, stroke((500.0, 1000.0), (900.0, 1000.0)));
+    assert!(!saved().is_land(700.0, 1000.0), "the land is sea again");
+    // The rough coast frays a coast; its eraser smooths it.
+    map_ui.set_brush(brush(Brush::Land));
+    map_ui.set_erasing(false);
+    run(d, &window, &host, stroke((500.0, 1000.0), (900.0, 1000.0)));
+    let plain = saved();
+    map_ui.set_brush(brush(Brush::Rough));
+    run(d, &window, &host, stroke((420.0, 900.0), (420.0, 1100.0)));
+    assert_ne!(saved(), plain, "frayed");
+    let frayed = saved();
+    run(d, &window, &host, tap_eraser.clone());
+    assert!(map_ui.get_erasing());
+    run(d, &window, &host, stroke((420.0, 900.0), (420.0, 1100.0)));
+    assert_ne!(saved(), frayed, "smoothed");
+    // The pen, the last brush, inks; its eraser erases ink, not the map.
+    run(d, &window, &host, tap_eraser);
+    assert!(!map_ui.get_erasing());
+    map_ui.set_brush(Brush::ALL.len() as i32);
+    run(d, &window, &host, stroke((200.0, 1500.0), (400.0, 1600.0)));
+    // Home (the last cell) saves it.
+    let home = (12.0 + 5.0 * 52.0 + 26.0) * s;
+    run(d, &window, &host, vec![vec![InputEvent::PenDown { x: px, y: home, pressure: 0.5, eraser: false }], vec![InputEvent::PenUp], vec![], vec![]]);
+    assert_eq!(host.ui.get_page(), app::Page::Home, "home");
+    assert_eq!(saved().strokes.len(), 1, "inked");
+    assert!(!saved().is_land(300.0, 1550.0), "the pen doesn't paint land");
+}
+
+/// A story map: a continent with a mountain range, forest, hills and a
+/// marsh, a few towns and a castle, an island off the coast, and a river
+/// inked down to the sea.
+fn demo_map() -> crate::apps::map::Map {
+    use crate::apps::map::{Brush, Kind, Map, Symbol};
+    use crate::ink::{Pt, StrokeData};
+    let mut map = Map::new(42);
+    // The continent: discs along a wandering line, and a bay cut out.
+    for i in 0..40 {
+        let t = i as f32 / 39.0;
+        let (x, y) = (300.0 + 900.0 * t + 120.0 * (t * 7.0).sin(), 350.0 + 1300.0 * t + 90.0 * (t * 11.0).cos());
+        map.paint_land(x, y, 230.0 + 80.0 * (t * 5.0).sin(), true);
+    }
+    map.paint_land(1150.0, 700.0, 160.0, false);
+    map.paint_land(220.0, 1650.0, 120.0, true);
+    map.paint_land(330.0, 1760.0, 90.0, true);
+    // The north-west coast weathered.
+    for _ in 0..3 {
+        for (x, y) in [(120.0, 380.0), (150.0, 600.0), (330.0, 180.0)] {
+            map.weather(x, y, 200.0, true);
+        }
+    }
+    for i in 0..14 {
+        let t = i as f32 / 13.0;
+        map.scatter(Brush::Mountains, 450.0 + 500.0 * t, 500.0 + 520.0 * t, 70.0, 1.0);
+    }
+    map.scatter(Brush::Forest, 900.0, 1250.0, 160.0, 1.0);
+    map.scatter(Brush::Forest, 600.0, 1450.0, 110.0, 1.0);
+    map.scatter(Brush::Hills, 1000.0, 1000.0, 90.0, 1.0);
+    map.scatter(Brush::Swamp, 1180.0, 1650.0, 90.0, 1.0);
+    map.scatter(Brush::Grass, 650.0, 1100.0, 120.0, 1.0);
+    for (kind, x, y, size) in [(Kind::City, 760.0, 1180.0, 62.0), (Kind::Town, 1100.0, 1450.0, 42.0), (Kind::Castle, 420.0, 900.0, 50.0), (Kind::Tower, 290.0, 1700.0, 44.0), (Kind::Ruins, 1050.0, 520.0, 40.0)] {
+        map.add(Symbol { kind, x, y, size, variant: 1 });
+    }
+    let river: Vec<Pt> = (0..80)
+        .map(|i| {
+            let t = i as f32 / 79.0;
+            Pt { x: 700.0 + 450.0 * t + 40.0 * (t * 10.0).sin(), y: 800.0 + 950.0 * t, r: 3.0 }
+        })
+        .collect();
+    map.strokes.push(StrokeData { color: Bgrx::new(0, 0, 0), pts: river, layer: 0, highlight: false, halo: false });
+    map
 }
 
 /// A small library with folders, notebooks with ink, and documents, for
@@ -256,7 +616,7 @@ fn demo_library() -> crate::store::Library {
     lib.save_notebook("Meeting 9 Dec.ink", &nb(Template::Blank, meeting)).unwrap();
     lib.save_notebook("Ideas.ink", &nb(Template::Blank, vec![])).unwrap();
     let root = std::env::temp_dir().join(format!("nib-test-demo-{}", std::process::id()));
-    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata");
+    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nib-render/src/testdata");
     std::fs::copy(testdata.join("sample.pdf"), root.join("Paper Pro manual.pdf")).unwrap();
     std::fs::copy(testdata.join("sample.epub"), root.join("The Rust Book.epub")).unwrap();
     std::fs::write(root.join("Broken.pdf"), vec![0u8; 1000]).unwrap();
@@ -277,10 +637,22 @@ fn screenshots() {
         session: None,
     };
     let window = platform::NibPlatform::install(PANEL).unwrap();
-    let host = app::build("simulator", crate::services::Services::fake(), demo_library()).unwrap();
-    host.ui.show().unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
     std::fs::create_dir_all(&dir).unwrap();
+    // The boot's passcode screen, before the shell exists.
+    let mut locked = |name: &str, lock, script| {
+        unlock(&mut d, &window, lock, script);
+        save_png(&dir.join(format!("{name}.png")), &d.pixels);
+    };
+    locked("00a-unlock", test_lock("12345678", 0), vec![vec![]]);
+    locked("00b-unlock-typing", test_lock("12345678", 0), pad_taps(&[1, 2, 3], 1));
+    locked("00c-unlock-wrong", test_lock("12345678", 0), pad_taps(&[1, 1, 1, 1, 1, 1, 1, 1], 3));
+    locked("00d-unlock-last-try", test_lock("12345678", nib_system::FakePasscode::TRIES - 2), pad_taps(&[1, 1, 1, 1, 1, 1, 1, 1], 3));
+    locked("00e-unlock-locked", test_lock("12345678", nib_system::FakePasscode::TRIES), vec![vec![]]);
+    d.presents.clear();
+
+    let host = app::build("simulator", crate::services::Services::fake(), demo_library()).unwrap();
+    host.ui.show().unwrap();
 
     let ui = &host.ui;
     let mut shot = |name: &str, script: Vec<Vec<InputEvent>>| {
@@ -356,8 +728,57 @@ fn screenshots() {
     shot("06g-account-signed-in", vec![]);
     account.set_sync("Offline · last synced today 14:05".into());
     shot("06g-account-sync-offline", vec![]);
+    // Woken from sleep: the passcode again, over whatever was open.
+    let lock = app::LockUi::get(ui);
+    lock.set_length(8);
+    lock.set_typed("•••".into());
+    lock.set_locked(true);
+    shot("06i-wake-lock", vec![]);
+    lock.set_typed("".into());
+    lock.set_locked(false);
+    // Settings > Passcode, and changing it (the fake passcode is 1234).
     ui.set_settings_section(8);
+    shot("06i-passcode", vec![]);
+    let pass = app::PasscodeUi::get(ui);
+    pass.invoke_open();
+    pass.invoke_digit(1);
+    pass.invoke_digit(2);
+    shot("06i-passcode-current", vec![]);
+    for d in [3, 4] {
+        pass.invoke_digit(d);
+    }
+    assert_eq!(pass.get_step(), "new", "the known length moves on by itself");
+    for d in [5, 6] {
+        pass.invoke_digit(d);
+    }
+    pass.invoke_next();
+    assert_eq!(pass.get_message(), "At least 4 digits.");
+    shot("06i-passcode-short", vec![]);
+    for d in [7, 8] {
+        pass.invoke_digit(d);
+    }
+    pass.invoke_next();
+    for d in [5, 6, 7, 9] {
+        pass.invoke_digit(d);
+    }
+    pass.invoke_next();
+    assert_eq!((pass.get_step().as_str(), pass.get_typed().as_str()), ("new", ""), "a mismatch starts the new one again");
+    shot("06i-passcode-mismatch", vec![]);
+    pass.invoke_cancel();
+    assert_eq!(pass.get_step(), "");
+    ui.set_settings_section(9);
     shot("06h-about", vec![]);
+    // The software update: another build on the server, then installing it.
+    use crate::update_ui::{State, show};
+    let offer: crate::update::Wanted = crate::update_ui::tests::build("1a2b3c4 2026-12-14 02:10").into();
+    show(ui, &State::Available(offer.clone()));
+    shot("06h-about-update", vec![]);
+    show(ui, &State::Installing(offer));
+    shot("06h-about-installing", vec![]);
+    // The button checks again; this tablet's client isn't signed in.
+    app::Update::get(ui).invoke_act();
+    assert_eq!(app::Update::get(ui).get_detail(), "Sign in under Sync & account to get updates");
+    show(ui, &State::Current);
     // Pen & ink: the Ask brush's handwriting, ticked; the replies below are
     // written in the one picked.
     ui.set_settings_section(3);
@@ -365,6 +786,78 @@ fn screenshots() {
     NotebookUi::get(ui).invoke_hand_picked(1);
     shot("06i-pen-ink", vec![]);
     assert_eq!(NotebookUi::get(ui).get_hand(), 1);
+    // Sleep & power: when to sleep, ticked; when it turns off.
+    ui.set_settings_section(4);
+    app::PowerUi::get(ui).invoke_sleep_minutes_picked(30);
+    shot("06j-sleep-power", vec![]);
+    // Storage: the disk, then the library by kind and the Trash.
+    ui.set_settings_section(5);
+    shot("06k-storage", vec![]);
+    let rows = app::StorageUi::get(ui).get_rows();
+    assert!(slint::Model::iter(&rows).any(|r| r.label == "Notebook"), "the notebooks are counted");
+    // Outline: not signed in, then its pages as the server would fill them.
+    ui.invoke_open(app::Entry { id: "outline".into(), name: "Outline".into(), icon: "doc-search".into(), kind: "app".into() });
+    shot("08a-outline-signed-out", vec![]);
+    let outline = app::OutlineUi::get(ui);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while outline.get_message().is_empty() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        host.cloud.deliver();
+    }
+    assert!(outline.get_message().contains("isn't signed in"), "{}", outline.get_message());
+    shot("08a-outline-signed-out", vec![]);
+    crate::apps::outline::stage::home(ui);
+    shot("08b-outline-home", vec![]);
+    outline.set_field("vex".into());
+    outline.set_typing(true);
+    shot("08c-outline-typing", vec![]);
+    outline.set_typing(false);
+    crate::apps::outline::stage::search(ui);
+    shot("08d-outline-search", vec![]);
+    outline.set_field("".into());
+    crate::apps::outline::stage::document(ui);
+    shot("08e-outline-document", vec![]);
+    crate::apps::outline::stage::answer(ui);
+    shot("08f-outline-answer", vec![]);
+    // Writing in the field: "vex", roughly, in fast ink.
+    crate::apps::outline::stage::home(ui);
+    shot("08g-outline-writing", vec![vec![]]);
+    let sf = crate::platform::SCALE_FACTOR;
+    let (fx, fy, fh) = (ui.get_outline_write_x() * sf, ui.get_outline_write_y() * sf, ui.get_outline_write_height() * sf);
+    let (x0, base) = (fx + 60.0, fy + fh * 0.72);
+    let letters: [&[(f32, f32)]; 3] = [
+        &[(0.0, -50.0), (18.0, 0.0), (36.0, -50.0)],
+        &[(52.0, -24.0), (88.0, -26.0), (82.0, -48.0), (60.0, -44.0), (54.0, -14.0), (74.0, 0.0), (92.0, -8.0)],
+        &[(104.0, -50.0), (140.0, 0.0), (140.0, -50.0), (104.0, 0.0)],
+    ];
+    let mut pen = Vec::new();
+    for l in letters {
+        let at = |p: (f32, f32)| (x0 + p.0, base + p.1);
+        let (sx, sy) = at(l[0]);
+        pen.push(vec![InputEvent::PenDown { x: sx, y: sy, pressure: 0.5, eraser: false }]);
+        for w in l.windows(2) {
+            for i in 1..=6 {
+                let t = i as f32 / 6.0;
+                let (x, y) = at((w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t));
+                pen.push(vec![InputEvent::PenMove { x, y, pressure: 0.5 }]);
+            }
+        }
+        pen.push(vec![InputEvent::PenUp]);
+    }
+    shot("08g-outline-writing", pen);
+    // Maps: a region painted hex by hex, a river and names inked over it.
+    host.library.library().save_map("Westmarch.map", &demo_map()).unwrap();
+    host.library.refresh(ui);
+    let map_file = app::FileEntry { name: "Westmarch".into(), path: "Westmarch.map".into(), kind: "file".into(), card: "page".into(), app: "map".into(), mode: "edit".into(), ..Default::default() };
+    ui.invoke_open_file(map_file);
+    shot("24a-map", vec![vec![], vec![]]);
+    app::MapUi::get(ui).set_menu("brush".into());
+    shot("24b-map-brushes", vec![]);
+    app::MapUi::get(ui).set_menu("zoom".into());
+    shot("24d-map-zoom", vec![]);
+    app::MapUi::get(ui).set_menu("".into());
+    ui.set_page(Page::Files);
+    shot("24c-map-card", vec![vec![], vec![]]);
     let notebook = |name: &str| app::Entry { id: "notebook".into(), name: name.into(), icon: "notebook".into(), kind: "app".into() };
     let nb = NotebookUi::get(ui);
     ui.invoke_open(notebook("Daily notes"));
@@ -545,7 +1038,7 @@ fn screenshots() {
         shot("18c2-reader-goto", tap(2.0 * 109.0, bar_y));
         assert_eq!(nb.get_page(), 0);
         shot("18c3-reader-options", tap(cell(1.0), bar_y));
-        // The toggle: right end of the 300 px dropup, over the bar.
+        // The toggle: right end of the 340 px dropup, over the bar.
         let toggle = (2.0 * (810.0 - 14.0 - 10.0 - 26.0), 2.0 * (1080.0 - 46.0 - 4.0 - 5.0 - 35.0));
         shot("18c4-reader-progress-off", tap(toggle.0, toggle.1));
         assert!(!nb.get_reader_progress());
@@ -608,9 +1101,9 @@ fn screenshots() {
     let files_page = || app::Entry { id: "files".into(), name: "My files".into(), icon: "folder".into(), kind: "page".into() };
     ui.set_page(Page::Home);
     // Home's + (the header's last button), then Folder, the menu's first row.
-    shot("20-new-menu", tap(2.0 * 772.0, 2.0 * 92.0));
+    shot("20-new-menu", tap(2.0 * 756.0, 2.0 * 132.0));
     assert_eq!(ui.get_drop(), "new");
-    shot("20b-new-folder", tap(2.0 * 674.0, 2.0 * 146.0));
+    shot("20b-new-folder", tap(2.0 * 650.0, 2.0 * 200.0));
     assert_eq!(shell.get_name_mode(), "folder");
     for k in ["P", "r", "o", "j", "e", "c", "t", "s"] {
         shell.invoke_name_key(k.into());
@@ -668,9 +1161,9 @@ fn screenshots() {
 
     // Sort: the files header's first button, then Last edited.
     ui.invoke_open(files_page());
-    shot("23-sort", tap(2.0 * 616.0, 2.0 * 92.0));
+    shot("23-sort", tap(2.0 * 576.0, 2.0 * 132.0));
     assert_eq!(ui.get_drop(), "sort");
-    shot("23b-sorted", tap(2.0 * 518.0, 2.0 * 194.0));
+    shot("23b-sorted", tap(2.0 * 470.0, 2.0 * 260.0));
     assert_eq!(shell.get_sort_by(), "edited");
     assert_eq!(lib.setting("files.sort").as_deref(), Some("edited"));
 
@@ -678,6 +1171,9 @@ fn screenshots() {
     ui.set_sleeping(true);
     shot("09-sleep", vec![]);
     ui.set_sleeping(false);
+    ui.set_battery_empty(true);
+    shot("09b-battery-empty", vec![]);
+    ui.set_battery_empty(false);
 }
 
 /// Half-size RGB PNG of the panel buffer (2x2 box filter).
@@ -696,4 +1192,8 @@ fn save_png(path: &std::path::Path, px: &[Bgrx]) {
     let mut enc = png::Encoder::new(file, w, h);
     enc.set_color(png::ColorType::Rgb);
     enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+}
+
+fn sleep_off_percent() -> u8 {
+    crate::sleep::OFF_PERCENT
 }

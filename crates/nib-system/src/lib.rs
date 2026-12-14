@@ -10,6 +10,8 @@ mod frontlight;
 mod logind;
 #[cfg(feature = "networkmanager")]
 mod networkmanager;
+mod passcode;
+mod storage;
 mod wifi;
 
 use std::io;
@@ -21,6 +23,10 @@ pub use frontlight::SysfsFrontlight;
 pub use logind::LogindPower;
 #[cfg(feature = "networkmanager")]
 pub use networkmanager::NmWifi;
+pub use passcode::{Attempts, Checked, FakePasscode, Passcode, PincodeRs, ASK_DIR, HOMEKEY};
+#[cfg(unix)]
+pub use passcode::answer_asks;
+pub use storage::{disk_space, Space};
 pub use wifi::{FakeWifi, Wifi, WifiNetwork, WifiState};
 
 /// Reading/front light, as a perceptual percentage.
@@ -43,8 +49,12 @@ pub trait Battery {
 /// What happened when the app asked to sleep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuspendOutcome {
-    /// The device slept and has woken up again (power key, cover, charger…).
+    /// The device slept and something woke it (power key, cover, charger…).
     Resumed,
+    /// The device slept and woke by itself: the alarm passed to
+    /// [`Power::suspend`] went off. Nobody is looking: check what needs
+    /// checking and sleep again.
+    Alarm,
     /// Nothing was suspended (simulator): stay on the sleep screen until the
     /// user presses power again.
     StayAsleep,
@@ -60,6 +70,14 @@ pub trait Power {
         std::time::Duration::ZERO
     }
 
-    /// Put the device to sleep. On real hardware this blocks until resume.
-    fn suspend(&mut self) -> io::Result<SuspendOutcome>;
+    /// Put the device to sleep; with an `alarm`, it wakes by itself that long
+    /// from now unless something wakes it sooner. On real hardware this blocks
+    /// until resume.
+    fn suspend(&mut self, alarm: Option<std::time::Duration>) -> io::Result<SuspendOutcome>;
+
+    /// Turn the device off. Returns once the system has started shutting
+    /// down, which then stops this process; an error if it can't.
+    fn power_off(&mut self) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "can't power off"))
+    }
 }

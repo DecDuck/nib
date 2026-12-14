@@ -45,6 +45,16 @@ pub fn classify(pixels: &[Bgrx], stride: usize, rect: DirtyRect) -> Refresh {
     Refresh::Mono
 }
 
+/// Like [`split`], but a change wholly inside `fast` (the passcode dots: pure
+/// black on white) goes out with the fast waveform, as live ink does: the
+/// dot appears as the finger lifts, not a quality refresh later.
+pub fn fast_inside(pixels: &[Bgrx], stride: usize, rect: DirtyRect, fast: DirtyRect) -> Vec<(DirtyRect, Refresh)> {
+    if !fast.is_empty() && !rect.is_empty() && rect.intersect(fast) == rect {
+        return vec![(rect, Refresh::Fast)];
+    }
+    split(pixels, stride, rect)
+}
+
 /// Cut `rect` into rectangles that together cover it exactly, each `Color`
 /// (it holds colour) or `Mono`. Rows are taken in bands; consecutive bands
 /// with colour form a run whose coloured cells (in any of its bands) become

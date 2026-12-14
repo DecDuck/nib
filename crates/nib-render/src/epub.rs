@@ -4,16 +4,15 @@
 //! `<meta name="cover" content="id">`). Only what that needs is read: the zip's
 //! central directory and three entries.
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 /// Entries bigger than this (inflated) aren't read.
 const MAX_ENTRY: usize = 32 << 20;
 
-/// The cover image's bytes and media type ("image/jpeg"), if the book names one.
-pub fn cover(path: &Path) -> Option<(Vec<u8>, String)> {
-    let mut zip = Zip::open(path)?;
+/// The cover image's bytes and media type ("image/jpeg"), if the book (a
+/// file, or its bytes in a `Cursor`) names one.
+pub fn cover(book: impl Read + Seek) -> Option<(Vec<u8>, String)> {
+    let mut zip = Zip::open(book)?;
     let container = String::from_utf8(zip.read("META-INF/container.xml")?).ok()?;
     let opf_path = tags(&container, "rootfile").into_iter().find_map(|t| attr(t, "full-path"))?;
     let opf = String::from_utf8(zip.read(&opf_path)?).ok()?;
@@ -116,8 +115,8 @@ fn normalize(path: &str) -> String {
 
 /// Just enough of a zip reader: the central directory, then stored or
 /// deflated entries by name.
-struct Zip {
-    file: File,
+struct Zip<R> {
+    file: R,
     /// (name, method, compressed size, size, local header offset).
     entries: Vec<(String, u16, u32, u32, u32)>,
 }
@@ -130,9 +129,8 @@ fn u32_at(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
 }
 
-impl Zip {
-    fn open(path: &Path) -> Option<Zip> {
-        let mut file = File::open(path).ok()?;
+impl<R: Read + Seek> Zip<R> {
+    fn open(mut file: R) -> Option<Self> {
         let len = file.seek(SeekFrom::End(0)).ok()?;
         // The end record is 22 bytes plus a comment of up to 64 KiB.
         let tail_len = len.min(22 + 0xffff);
@@ -181,11 +179,13 @@ impl Zip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
+    use std::path::Path;
 
     #[test]
     fn finds_the_cover_through_the_meta_tag() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/sample.epub");
-        let (bytes, media) = cover(&path).expect("a cover");
+        let (bytes, media) = cover(File::open(&path).unwrap()).expect("a cover");
         assert_eq!(media, "image/png");
         assert_eq!(&bytes[1..4], b"PNG", "inflated, from the %20-encoded path");
     }
@@ -205,6 +205,7 @@ mod tests {
     #[test]
     fn not_a_zip_has_no_cover() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/sample.pdf");
-        assert!(cover(&path).is_none());
+        assert!(cover(File::open(&path).unwrap()).is_none());
+        assert!(cover(std::io::Cursor::new(b"nothing")).is_none());
     }
 }

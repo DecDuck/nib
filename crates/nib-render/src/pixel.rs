@@ -1,7 +1,6 @@
 //! The panel's pixel format: quill's `QImage::Format_RGB32`, bytes `B,G,R,X`.
 
 use bytemuck::{Pod, Zeroable};
-use slint::platform::software_renderer::{PremultipliedRgbaColor, TargetPixel};
 
 /// Max-minus-min channel spread above which a pixel counts as colour.
 /// Keeps antialiased gray text from triggering slow colour waveforms.
@@ -32,29 +31,37 @@ impl Bgrx {
     }
 }
 
-impl TargetPixel for Bgrx {
-    fn blend(&mut self, c: PremultipliedRgbaColor) {
-        let inv = (u8::MAX - c.alpha) as u16;
-        let mix = |dst: u8, src: u8| (dst as u16 * inv / 255) as u8 + src;
-        self.r = mix(self.r, c.red);
-        self.g = mix(self.g, c.green);
-        self.b = mix(self.b, c.blue);
-        self.x = 0xFF;
-    }
+#[cfg(feature = "slint")]
+mod slint_pixel {
+    use super::Bgrx;
+    use slint::platform::software_renderer::{PremultipliedRgbaColor, TargetPixel};
 
-    fn from_rgb(r: u8, g: u8, b: u8) -> Self {
-        Self::new(r, g, b)
-    }
+    impl TargetPixel for Bgrx {
+        fn blend(&mut self, c: PremultipliedRgbaColor) {
+            let inv = (u8::MAX - c.alpha) as u16;
+            let mix = |dst: u8, src: u8| (dst as u16 * inv / 255) as u8 + src;
+            self.r = mix(self.r, c.red);
+            self.g = mix(self.g, c.green);
+            self.b = mix(self.b, c.blue);
+            self.x = 0xFF;
+        }
 
-    /// Paper is white: transparent UI regions should not come out black.
-    fn background() -> Self {
-        Self::WHITE
+        fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+            Self::new(r, g, b)
+        }
+
+        /// Paper is white: transparent UI regions should not come out black.
+        fn background() -> Self {
+            Self::WHITE
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "slint")]
+    use slint::platform::software_renderer::{PremultipliedRgbaColor, TargetPixel};
 
     #[test]
     fn byte_layout_matches_quill() {
@@ -69,6 +76,7 @@ mod tests {
         assert!(Bgrx::new(229, 57, 53).is_chromatic());
     }
 
+    #[cfg(feature = "slint")]
     #[test]
     fn opaque_blend_replaces() {
         let mut px = Bgrx::WHITE;
@@ -76,6 +84,7 @@ mod tests {
         assert_eq!(px, Bgrx::new(10, 20, 30));
     }
 
+    #[cfg(feature = "slint")]
     #[test]
     fn half_blend_over_white() {
         let mut px = Bgrx::WHITE;

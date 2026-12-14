@@ -31,10 +31,11 @@ component NetworkRow inherits Rectangle {
         : root.net.secure ? "Secured" : "Open";
     TouchArea { clicked => { Net.pick(root.net); } }
     HorizontalLayout {
-        spacing: 12px;
+        spacing: 16px;
         VerticalLayout { alignment: center; SignalGlyph { strength: root.net.strength; } }
         VerticalLayout {
             alignment: center;
+            spacing: 3px;
             horizontal-stretch: 1;
             Text { text: root.net.ssid; font-size: Theme.font-body; font-weight: root.net.active ? 700 : 400; overflow: elide; }
             Text { text: root.detail; font-size: Theme.font-small; color: Theme.muted; }
@@ -58,9 +59,10 @@ export component WifiPane inherits VerticalLayout {
     Rectangle {
         height: Theme.row-detail;
         HorizontalLayout {
-            spacing: 12px;
+            spacing: 16px;
             VerticalLayout {
                 alignment: center;
+                spacing: 3px;
                 horizontal-stretch: 1;
                 Text { text: "Wi-Fi"; font-size: Theme.font-body; }
                 Text { text: Net.status-text(); font-size: Theme.font-small; color: Theme.muted; overflow: elide; }
@@ -76,6 +78,7 @@ export component WifiPane inherits VerticalLayout {
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
     }
+    if Net.on: Rectangle { height: Theme.section - 12px; }
     if Net.on: SectionHeader {
         text: "NETWORKS";
         action: "Scan";
@@ -91,6 +94,14 @@ export component WifiPane inherits VerticalLayout {
         height: Theme.row;
         vertical-alignment: center;
     }
+    // Where to reach the tablet (ssh, the web UI's setup), while connected.
+    if Net.address != "": Text {
+        text: "IP address: " + Net.address;
+        font-size: Theme.font-small;
+        color: Theme.muted;
+        height: Theme.row;
+        vertical-alignment: center;
+    }
 }
 
 /// "Join <network>": password, show/hide, keyboard, Cancel / Join.
@@ -102,11 +113,11 @@ export component WifiJoin inherits Card {
 
     layout := VerticalLayout {
         padding: Theme.pad;
-        spacing: 10px;
+        spacing: Theme.gap;
         Text { text: "Join " + Net.join-ssid; font-size: Theme.font-title; font-weight: 800; overflow: elide; }
         Text { text: "Password"; font-size: Theme.font-small; font-weight: 700; color: Theme.muted; }
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 12px;
             TextField {
                 horizontal-stretch: 1;
                 text: Net.password;
@@ -116,10 +127,11 @@ export component WifiJoin inherits Card {
         }
         Keyboard { key(k) => { Net.key(k); } }
         HorizontalLayout {
-            spacing: 10px;
+            spacing: 12px;
             alignment: end;
             TextButton { text: "Cancel"; clicked => { Net.join-open = false; } }
             TextButton {
+                primary: true;
                 text: "Join";
                 icon: "wifi";
                 clicked => {

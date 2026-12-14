@@ -45,6 +45,10 @@ pub trait Wifi {
     fn disconnect(&mut self) -> io::Result<()>;
     /// Delete the saved connection for `ssid`.
     fn forget(&mut self, ssid: &str) -> io::Result<()>;
+    /// The tablet's IPv4 address on Wi-Fi, while it has one.
+    fn address(&mut self) -> io::Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// Order networks for display and keep one entry per SSID.
@@ -158,6 +162,10 @@ impl Wifi for FakeWifi {
         self.connected = None;
         self.pending = None;
         Ok(())
+    }
+
+    fn address(&mut self) -> io::Result<Option<String>> {
+        Ok(self.connected.is_some().then(|| "192.168.1.42".to_string()))
     }
 
     fn forget(&mut self, ssid: &str) -> io::Result<()> {

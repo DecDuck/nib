@@ -14,9 +14,10 @@ component Line inherits Rectangle {
     callback action-clicked();
     height: Theme.row-detail;
     HorizontalLayout {
-        spacing: 12px;
+        spacing: 16px;
         VerticalLayout {
             alignment: center;
+            spacing: 3px;
             horizontal-stretch: 1;
             Text { text: root.title; font-size: Theme.font-body; overflow: elide; }
             if root.detail != "": Text { text: root.detail; font-size: Theme.font-small; color: Theme.muted; overflow: elide; }
@@ -38,11 +39,11 @@ component Note inherits Text {
 /// Settings > Sync & account.
 export component AccountPane inherits VerticalLayout {
     alignment: start;
-    spacing: 12px;
+    spacing: Theme.gap;
 
     if Account.state == "signed-in": VerticalLayout {
         alignment: start;
-        spacing: 12px;
+        spacing: 20px;
         VerticalLayout {
             Line { title: Account.name; detail: Account.email; }
             Line {
@@ -59,7 +60,7 @@ export component AccountPane inherits VerticalLayout {
 
     if Account.state == "signed-out": VerticalLayout {
         alignment: start;
-        spacing: 12px;
+        spacing: 20px;
         Line {
             title: "Server";
             detail: Account.server == "" ? "Not set" : Account.server;
@@ -71,6 +72,7 @@ export component AccountPane inherits VerticalLayout {
         HorizontalLayout {
             alignment: start;
             TextButton {
+                primary: true;
                 text: "Sign in";
                 icon: "cloud";
                 clicked => {
@@ -83,7 +85,7 @@ export component AccountPane inherits VerticalLayout {
 
     if Account.state == "waiting": VerticalLayout {
         alignment: start;
-        spacing: 12px;
+        spacing: 20px;
         Text { text: "Asking " + Account.server + " for a code…"; font-size: Theme.font-body; wrap: word-wrap; }
         HorizontalLayout {
             alignment: start;
@@ -129,16 +131,17 @@ export component AccountServer inherits Card {
 
     layout := VerticalLayout {
         padding: Theme.pad;
-        spacing: 10px;
+        spacing: Theme.gap;
         Text { text: "Server address"; font-size: Theme.font-title; font-weight: 800; }
         Note { text: "Just the name is enough, like nib.example.com: https is added for you."; }
         TextField { text: Account.server-text; placeholder: "nib.example.com"; }
         Keyboard { key(k) => { Account.key(k); } }
         HorizontalLayout {
-            spacing: 10px;
+            spacing: 12px;
             alignment: end;
             TextButton { text: "Cancel"; clicked => { Account.edit-open = false; } }
             TextButton {
+                primary: true;
                 text: "Continue";
                 icon: "cloud";
                 clicked => { Account.save-server(); }

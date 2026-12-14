@@ -1,0 +1,239 @@
+// The Maps app's page (src/apps/map/): the part of an endless story map in
+// view, drawn by Rust in bands (so a change redraws only the bands it
+// touches) under the ink layer, and a
+// compact tool strip on the right, like the notebook's.
+//
+// The strip, top down: the brush (opens the brush flyout, which doesn't mark
+// the current one: the cell shows it; the last brush is the pen, for rivers,
+// roads and names), its size (a dot; a tap takes the next), the eraser,
+// which undoes what the brush does (Land's is Sea, a symbol's is Clear, the
+// pen's erases ink), inverted while on (nothing else shows it), Move (a finger drags the map while it is on, inverted),
+// the zoom (the cell shows the level; its flyout doesn't mark it), and Home.
+
+import { Theme, Compact } from "../../theme.slint";
+import { Icon } from "../../icons.slint";
+import { Card } from "../../widgets.slint";
+
+export struct BrushRow { name: string, image: image, }
+
+export global MapUi {
+    /// Every brush, in `Brush::ALL` order, then the pen, with its icon (set
+    /// by Rust).
+    in property <[BrushRow]> brushes;
+    in-out property <int> brush: 0;
+    /// The brush's size: 0, 1 or 2 (`RADII` in src/apps/map/mod.rs).
+    in-out property <int> size: 1;
+    /// The pen does the opposite of the brush.
+    in-out property <bool> erasing;
+    /// Fingers drag the map.
+    in-out property <bool> move-tool;
+    /// The zoom: an index into `ZOOMS` (src/apps/map/mod.rs).
+    in-out property <int> zoom: 2;
+    /// The zoom levels as the strip shows them.
+    in property <[string]> zooms: ["25%", "50%", "100%", "200%"];
+    /// The open flyout: "" | "brush" | "zoom".
+    in-out property <string> menu;
+    /// The map, top to bottom, each `band` panel pixels high but the last.
+    in property <[image]> bands;
+    /// The + menu's new map, in this folder.
+    callback new-map(string);
+}
+
+global Strip {
+    out property <length> cell: 52px;
+    out property <length> margin: 12px;
+    out property <length> row: 48px;
+    out property <length> pad: 6px;
+}
+
+/// One cell of the strip; `active` inverts it, `joined` draws the edges that
+/// join it to its open flyout.
+component Cell inherits Rectangle {
+    in property <bool> active;
+    in property <bool> joined;
+    in property <bool> divider: true;
+    callback clicked();
+    width: Strip.cell;
+    height: Strip.cell;
+    if root.active: Rectangle {
+        x: Theme.stroke;
+        width: parent.width - 2 * Theme.stroke;
+        background: Theme.ink;
+    }
+    @children
+    if root.divider && !root.joined: Rectangle {
+        x: Theme.stroke + 6px;
+        y: parent.height - 1px;
+        width: parent.width - 2 * Theme.stroke - 12px;
+        height: 1px;
+        background: Theme.line;
+    }
+    if root.joined: Rectangle { y: 0; height: Theme.stroke; background: Theme.ink; }
+    if root.joined: Rectangle { y: parent.height - Theme.stroke; height: Theme.stroke; background: Theme.ink; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+export component MapApp inherits Rectangle {
+    callback exit();
+    /// Something covers the map that takes no ink.
+    out property <bool> overlay-open: false;
+
+    // Ink area in window coordinates: the whole page.
+    out property <length> canvas-x: self.absolute-position.x;
+    out property <length> canvas-y: self.absolute-position.y;
+    out property <length> canvas-width: self.width;
+    out property <length> canvas-height: self.height;
+
+    property <length> strip-x: root.width - Strip.cell - Strip.margin;
+    property <length> strip-y: Strip.margin;
+    property <length> strip-h: 6 * Strip.cell;
+    property <bool> zooming: MapUi.menu == "zoom";
+    property <length> fly-w: root.zooming ? 120px : 230px;
+    property <length> fly-h: 2 * Strip.pad + (root.zooming ? MapUi.zooms.length : MapUi.brushes.length) * Strip.row;
+    // The flyout's right border sits on the strip's left border, its top
+    // level with the cell it hangs from.
+    property <length> fly-x: root.strip-x - root.fly-w + Theme.stroke;
+    property <length> fly-y: root.strip-y + (root.zooming ? 4 * Strip.cell : 0);
+
+    // Where ink and the brush must not go: the strip and the open flyout.
+    out property <length> ink-hole-x: root.absolute-position.x + root.strip-x;
+    out property <length> ink-hole-y: root.absolute-position.y + root.strip-y;
+    out property <length> ink-hole-width: Strip.cell;
+    out property <length> ink-hole-height: root.strip-h;
+    out property <length> flyout-hole-x: root.absolute-position.x + root.fly-x;
+    out property <length> flyout-hole-y: root.absolute-position.y + root.fly-y;
+    out property <length> flyout-hole-width: MapUi.menu != "" ? root.fly-w : 0;
+    out property <length> flyout-hole-height: MapUi.menu != "" ? root.fly-h : 0;
+
+    /// A band's height: `BAND` in src/apps/map/mod.rs.
+    property <length> band: 72phx;
+
+    background: Theme.paper;
+
+    // The map at panel resolution, 1:1 onto the panel.
+    for b[i] in MapUi.bands: Image {
+        x: 0;
+        y: i * root.band;
+        width: b.width * 1phx;
+        height: b.height * 1phx;
+        source: b;
+        image-fit: fill;
+        image-rendering: pixelated;
+    }
+
+    // Flyout first, so the strip is drawn over its joining edge.
+    if MapUi.menu == "brush": Card {
+        x: root.fly-x;
+        y: root.fly-y;
+        width: root.fly-w;
+        height: root.fly-h;
+        // Square where it joins the strip's cell, round elsewhere.
+        border-top-right-radius: 0;
+        border-bottom-right-radius: 0;
+        VerticalLayout {
+            padding: Strip.pad;
+            for t[i] in MapUi.brushes: Rectangle {
+                height: Strip.row;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image { width: 36px; height: 36px; source: t.image; }
+                    }
+                    Text { text: t.name; font-size: Theme.font-body; vertical-alignment: center; }
+                }
+                TouchArea {
+                    clicked => {
+                        MapUi.brush = i;
+                        MapUi.erasing = false;
+                        MapUi.menu = "";
+                    }
+                }
+            }
+        }
+    }
+
+    if root.zooming: Card {
+        x: root.fly-x;
+        y: root.fly-y;
+        width: root.fly-w;
+        height: root.fly-h;
+        border-top-right-radius: 0;
+        border-bottom-right-radius: 0;
+        VerticalLayout {
+            padding: Strip.pad;
+            for z[i] in MapUi.zooms: Rectangle {
+                height: Strip.row;
+                Text { x: 14px; text: z; font-size: Theme.font-body; vertical-alignment: center; height: parent.height; }
+                TouchArea {
+                    clicked => {
+                        MapUi.zoom = i;
+                        MapUi.menu = "";
+                    }
+                }
+            }
+        }
+    }
+
+    Card {
+        x: root.strip-x;
+        y: root.strip-y;
+        width: Strip.cell;
+        height: root.strip-h;
+        VerticalLayout {
+            Cell {
+                joined: MapUi.menu == "brush";
+                Image { width: 36px; height: 36px; source: MapUi.brushes[MapUi.brush].image; }
+                clicked => { MapUi.menu = MapUi.menu == "brush" ? "" : "brush"; }
+            }
+            Cell {
+                property <length> d: MapUi.size == 0 ? 8px : MapUi.size == 1 ? 16px : 26px;
+                Rectangle { width: parent.d; height: parent.d; border-radius: parent.d / 2; background: Theme.ink; }
+                clicked => {
+                    MapUi.menu = "";
+                    MapUi.size = mod(MapUi.size + 1, 3);
+                }
+            }
+            Cell {
+                active: MapUi.erasing;
+                Icon { name: "eraser"; size: 24px; color: MapUi.erasing ? Theme.paper : Theme.ink; }
+                clicked => {
+                    MapUi.menu = "";
+                    MapUi.erasing = !MapUi.erasing;
+                }
+            }
+            Cell {
+                active: MapUi.move-tool;
+                Icon { name: "move"; size: 24px; color: MapUi.move-tool ? Theme.paper : Theme.ink; }
+                clicked => {
+                    MapUi.menu = "";
+                    MapUi.move-tool = !MapUi.move-tool;
+                }
+            }
+            Cell {
+                joined: root.zooming;
+                Text { text: MapUi.zooms[MapUi.zoom]; font-size: Theme.font-small; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                clicked => { MapUi.menu = root.zooming ? "" : "zoom"; }
+            }
+            Cell {
+                divider: false;
+                Icon { name: "home"; size: 24px; }
+                clicked => {
+                    MapUi.menu = "";
+                    root.exit();
+                }
+            }
+        }
+    }
+
+    // Join: erase the strip's left border beside the open cell, so cell and
+    // flyout are one outline.
+    if MapUi.menu != "": Rectangle {
+        x: root.strip-x;
+        y: root.fly-y + Theme.stroke;
+        width: Theme.stroke;
+        height: Strip.cell - 2 * Theme.stroke;
+        background: Theme.paper;
+    }
+}

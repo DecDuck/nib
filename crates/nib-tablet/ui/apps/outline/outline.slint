@@ -1,0 +1,371 @@
+// The Outline app: the notes in an Outline wiki, through the nib server
+// (src/apps/outline/). One field searches or asks; collections, documents
+// and answers are pages that Back steps out of.
+//
+//   [<] [ Search or ask your notes ] [Search] [Ask]
+//   Title
+//   subtitle
+//   the page: collections | a collection's documents | search hits
+//             | a document's text and links | an answer and its sources
+//
+// The field takes handwriting: the pen writes in it (src/apps/outline/
+// handwriting.rs draws the strokes fast, the nib server reads them) and the
+// text it read is added to the field; a finger on it brings the keyboard.
+//
+// It is a full-screen app (AGENTS.md rule 8): the quick actions (swipe
+// down) lead home.
+import { Theme } from "../../theme.slint";
+import { Icon } from "../../icons.slint";
+import { IconButton, TextButton, TextField, SectionHeader } from "../../widgets.slint";
+import { Keyboard } from "../../keyboard.slint";
+
+/// A row: a collection, a document, a search hit, a link or a source.
+export struct OutlineRow {
+    id: string,
+    title: string,
+    detail: string,
+    /// Documents in a collection: how deep they nest.
+    depth: int,
+    icon: string,
+}
+
+/// A piece of a document (the server's `OutlineBlock`).
+export struct OutlineBlockRow {
+    /// h1, h2, h3, p, item, quote, code, row, rule
+    kind: string,
+    text: string,
+    depth: int,
+    /// Items: "•", "3.", "todo", "done".
+    mark: string,
+}
+
+export global OutlineUi {
+    /// home | collection | search | document | ask
+    in-out property <string> view: "home";
+    in-out property <bool> can-back;
+    in-out property <string> title: "Outline";
+    in-out property <string> subtitle;
+    /// The page's scroll position (Rust puts it back on Back).
+    in-out property <length> scroll;
+    /// Typed so far (edited by Rust through `key`), and the keyboard is up.
+    in-out property <string> field;
+    in-out property <bool> typing;
+    /// The pen has written in the field and it isn't read yet (the
+    /// placeholder steps aside for the ink).
+    in-out property <bool> inking;
+    /// Why the last handwriting couldn't be read.
+    in-out property <string> hint;
+    in-out property <bool> loading;
+    /// Why the page can't show (not signed in, no Outline on the server).
+    in-out property <string> message;
+    /// Collections, documents or search hits.
+    in-out property <[OutlineRow]> rows;
+    /// A document: its text, and the documents it links to.
+    in-out property <[OutlineBlockRow]> blocks;
+    in-out property <[OutlineRow]> links;
+    /// An answer (the question is the title), as it comes, and the documents
+    /// it was found in.
+    in-out property <string> answer;
+    in-out property <[OutlineRow]> sources;
+
+    /// A key from the on-screen keyboard: a character, or "back".
+    callback key(string);
+    callback clear();
+    callback search();
+    callback ask();
+    /// A row was tapped: a collection opens its list, a document opens.
+    callback open(OutlineRow);
+    callback back();
+    callback retry();
+}
+
+/// A row of a list, its detail up to two lines, indented by depth.
+component EntryRow inherits Rectangle {
+    in property <OutlineRow> entry;
+    callback clicked();
+    height: layout.preferred-height;
+    layout := HorizontalLayout {
+        padding-left: 4px + root.entry.depth * 28px;
+        padding-right: 4px;
+        padding-top: root.entry.detail == "" ? 18px : 14px;
+        padding-bottom: root.entry.detail == "" ? 18px : 14px;
+        spacing: 18px;
+        VerticalLayout {
+            alignment: center;
+            Icon { name: root.entry.icon; size: 24px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.entry.title;
+                font-size: Theme.font-body;
+                overflow: elide;
+            }
+            if root.entry.detail != "": Text {
+                text: root.entry.detail;
+                font-size: Theme.font-small;
+                color: Theme.muted;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 40px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { name: "chevron-right"; size: 20px; }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        x: 4px;
+        width: parent.width - 8px;
+        height: 1px;
+        background: Theme.line;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+/// A list of rows, under an optional header.
+component Rows inherits VerticalLayout {
+    in property <string> header;
+    in property <[OutlineRow]> rows;
+    if root.header != "": SectionHeader { text: root.header; }
+    for r in root.rows: EntryRow {
+        entry: r;
+        clicked => { OutlineUi.open(r); }
+    }
+}
+
+/// One block of a document.
+component Block inherits VerticalLayout {
+    in property <OutlineBlockRow> b;
+    if root.b.kind == "h1": Text {
+        text: root.b.text;
+        font-size: 28px;
+        font-weight: 800;
+        wrap: word-wrap;
+    }
+    if root.b.kind == "h2": VerticalLayout {
+        padding-top: 8px;
+        Text { text: root.b.text; font-size: Theme.font-large; font-weight: 700; wrap: word-wrap; }
+    }
+    if root.b.kind == "h3": VerticalLayout {
+        padding-top: 4px;
+        Text { text: root.b.text; font-size: Theme.font-body; font-weight: 700; wrap: word-wrap; }
+    }
+    if root.b.kind == "p": Text {
+        text: root.b.text;
+        font-size: Theme.font-body;
+        wrap: word-wrap;
+    }
+    if root.b.kind == "item": HorizontalLayout {
+        padding-left: root.b.depth * 28px;
+        spacing: 12px;
+        if root.b.mark == "todo" || root.b.mark == "done": VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 6px;
+                border-width: Theme.stroke;
+                border-color: Theme.ink;
+                background: root.b.mark == "done" ? Theme.ink : Theme.paper;
+                if root.b.mark == "done": Icon { name: "check"; size: 16px; color: Theme.paper; }
+            }
+        }
+        if root.b.mark != "todo" && root.b.mark != "done": Text {
+            text: root.b.mark;
+            width: 24px;
+            font-size: Theme.font-body;
+            font-weight: 700;
+            horizontal-alignment: right;
+        }
+        Text {
+            text: root.b.text;
+            font-size: Theme.font-body;
+            color: root.b.mark == "done" ? Theme.muted : Theme.ink;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    if root.b.kind == "quote": HorizontalLayout {
+        spacing: 16px;
+        Rectangle { width: 3px; background: Theme.line; }
+        Text { text: root.b.text; font-size: Theme.font-body; wrap: word-wrap; horizontal-stretch: 1; }
+    }
+    if root.b.kind == "code": Rectangle {
+        border-radius: Theme.radius-small;
+        border-width: Theme.hairline;
+        border-color: Theme.line;
+        height: code.preferred-height;
+        code := VerticalLayout {
+            padding: 14px;
+            Text { text: root.b.text; font-size: Theme.font-small; wrap: word-wrap; }
+        }
+    }
+    if root.b.kind == "row": Text {
+        text: root.b.text;
+        font-size: Theme.font-small;
+        wrap: word-wrap;
+    }
+    if root.b.kind == "rule": VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        Rectangle { height: 1px; background: Theme.line; }
+    }
+}
+
+export component OutlineApp inherits Rectangle {
+    /// Where the pen writes into the field (window coordinates).
+    out property <length> write-x: field.absolute-position.x;
+    out property <length> write-y: field.absolute-position.y;
+    out property <length> write-width: field.width;
+    out property <length> write-height: field.height;
+    background: Theme.paper;
+    property <length> keyboard-height: 5 * 56px + 4 * 8px + 2 * Theme.gap + 48px + Theme.gap;
+
+    VerticalLayout {
+        padding-top: Theme.pad;
+        spacing: Theme.gap;
+
+        HorizontalLayout {
+            padding-left: OutlineUi.can-back ? Theme.pad - 12px : Theme.pad;
+            padding-right: Theme.pad;
+            spacing: 12px;
+            if OutlineUi.can-back: IconButton {
+                icon: "chevron-left";
+                clicked => { OutlineUi.back(); }
+            }
+            field := TextField {
+                horizontal-stretch: 1;
+                height: 80px;
+                text: OutlineUi.field;
+                placeholder: OutlineUi.inking ? "" : "Write here, or tap to type";
+                TouchArea { clicked => { OutlineUi.typing = true; } }
+                if OutlineUi.field != "": IconButton {
+                    x: parent.width - self.width - 6px;
+                    y: (parent.height - self.height) / 2;
+                    icon: "close";
+                    clicked => { OutlineUi.clear(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                TextButton { text: "Search"; icon: "search"; clicked => { OutlineUi.search(); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                TextButton { text: "Ask"; icon: "ask"; clicked => { OutlineUi.ask(); } }
+            }
+        }
+
+        if OutlineUi.hint != "": HorizontalLayout {
+            padding-left: Theme.pad;
+            padding-right: Theme.pad;
+            Text {
+                text: OutlineUi.hint;
+                font-size: Theme.font-small;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+        }
+
+        flick := Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: page.preferred-height;
+            content-y <=> OutlineUi.scroll;
+            page := VerticalLayout {
+                width: flick.width;
+                padding-left: Theme.pad;
+                padding-right: Theme.pad;
+                padding-top: 12px;
+                padding-bottom: OutlineUi.typing ? root.keyboard-height + Theme.pad : Theme.section;
+                spacing: Theme.gap;
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: OutlineUi.title;
+                        font-size: OutlineUi.view == "home" ? Theme.font-title : 28px;
+                        font-weight: 800;
+                        wrap: word-wrap;
+                    }
+                    if OutlineUi.subtitle != "": Text {
+                        text: OutlineUi.subtitle;
+                        font-size: Theme.font-small;
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if OutlineUi.message != "": VerticalLayout {
+                    padding-top: Theme.section;
+                    spacing: Theme.gap;
+                    HorizontalLayout { alignment: center; Icon { name: "warning"; size: 48px; color: Theme.muted; } }
+                    Text {
+                        text: OutlineUi.message;
+                        font-size: Theme.font-body;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        TextButton { text: "Try again"; icon: "refresh"; clicked => { OutlineUi.retry(); } }
+                    }
+                }
+
+                // No "Loading…" line while a page comes: it would be one
+                // more refresh, half overwritten by the page arriving.
+
+                if OutlineUi.message == "" && OutlineUi.view != "document" && OutlineUi.view != "ask": Rows {
+                    header: OutlineUi.view == "home" && OutlineUi.rows.length > 0 ? "COLLECTIONS" : "";
+                    rows: OutlineUi.rows;
+                }
+
+                if OutlineUi.message == "" && OutlineUi.view == "document": VerticalLayout {
+                    spacing: 14px;
+                    for b in OutlineUi.blocks: Block { b: b; }
+                    if OutlineUi.links.length > 0: VerticalLayout {
+                        padding-top: Theme.section - 14px;
+                        Rows { header: "LINKED DOCUMENTS"; rows: OutlineUi.links; }
+                    }
+                }
+
+                if OutlineUi.message == "" && OutlineUi.view == "ask": VerticalLayout {
+                    spacing: Theme.section;
+                    if OutlineUi.answer != "": Text {
+                        text: OutlineUi.answer;
+                        font-size: Theme.font-body;
+                        wrap: word-wrap;
+                    }
+                    if OutlineUi.sources.length > 0: Rows { header: "FROM YOUR NOTES"; rows: OutlineUi.sources; }
+                }
+            }
+        }
+    }
+
+    // The keyboard, over the bottom of the page while typing.
+    if OutlineUi.typing: Rectangle {
+        y: parent.height - root.keyboard-height;
+        height: root.keyboard-height;
+        background: Theme.paper;
+        Rectangle { y: 0; height: 1px; background: Theme.line; }
+        VerticalLayout {
+            padding: Theme.gap;
+            padding-left: Theme.pad;
+            padding-right: Theme.pad;
+            spacing: Theme.gap;
+            HorizontalLayout {
+                alignment: end;
+                TextButton { text: "Done"; clicked => { OutlineUi.typing = false; } }
+            }
+            Keyboard { key(k) => { OutlineUi.key(k); } }
+        }
+    }
+}

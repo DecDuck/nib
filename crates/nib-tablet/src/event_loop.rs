@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use slint::LogicalPosition;
+use slint::{Global as _, LogicalPosition};
 use slint::platform::software_renderer::MinimalSoftwareWindow;
 use slint::platform::{PointerEventButton, WindowEvent};
 
@@ -18,7 +18,7 @@ use crate::drawing::{Drawing, Update};
 use crate::geom::DirtyRect;
 use crate::platform::SCALE_FACTOR;
 use crate::refresh::{self, Refresh};
-use crate::sleep::{PowerAction, Sleep};
+use crate::sleep::{self, PowerAction, Sleep};
 use crate::touch::{Gesture, Surface, Touch};
 
 /// Longest idle wait. E-paper apps rarely animate, so this mostly bounds how
@@ -36,11 +36,26 @@ const HOLD: Duration = Duration::from_millis(150);
 /// Samples in between are drawn into the panel and go out together.
 const INK_FRAME: Duration = Duration::from_millis(20);
 
+/// How often the battery is checked while awake (to turn off when empty).
+const BATTERY_CHECK: Duration = Duration::from_secs(60);
+/// Time for the battery-empty screen's full refresh to finish before power off.
+const OFF_SETTLE: Duration = if cfg!(test) { Duration::ZERO } else { Duration::from_secs(3) };
+/// Woken by the alarm with the battery empty: read it again after this, so
+/// one odd reading doesn't turn the tablet off.
+const RECHECK: Duration = if cfg!(test) { Duration::ZERO } else { Duration::from_secs(2) };
+
 fn ink_frame() -> Duration {
     static FRAME: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *FRAME.get_or_init(|| {
         std::env::var("NIB_INK_FRAME_MS").ok().and_then(|v| v.parse().ok()).map_or(INK_FRAME, Duration::from_millis)
     })
+}
+
+/// `NIB_LOG_SWAPS=1` also logs each frame's render time and how long after
+/// the finger it went out.
+fn log_frames() -> bool {
+    static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOG.get_or_init(|| std::env::var_os("NIB_LOG_SWAPS").is_some_and(|v| v != "0"))
 }
 
 /// Loop state that outlives one [`run`] call (tests drive several runs).
@@ -63,12 +78,28 @@ pub struct Session {
     shown: Option<String>,
     /// The app that got the pen down, which gets the rest of the stroke.
     pen_app: Option<usize>,
+    /// The app didn't use the pen down: the pen is a finger until it lifts,
+    /// and this is where it last was.
+    pen_finger: Option<(f32, f32)>,
+    /// An app asked for its next redraw inside the second rect to go out as
+    /// one flashing refresh of the first (`AppCx::flash`).
+    flash: Option<(DirtyRect, DirtyRect)>,
     /// Updates are being held (see [`HOLD`]) until this time.
     hold_until: Option<Instant>,
+    /// When the finger input the next UI frame answers came (for the log).
+    input_at: Option<Instant>,
     /// Live ink drawn but not yet sent, and when ink last went out (see
     /// [`INK_FRAME`]).
     ink: DirtyRect,
     ink_sent: Option<Instant>,
+    /// When the battery is next checked, and how many checks in a row found
+    /// it empty (two turn the tablet off).
+    battery_at: Option<Instant>,
+    empty_reads: u8,
+    /// The system is turning off: draw nothing more, wait to be stopped.
+    off: bool,
+    /// [`run`] returned to restart into an installed update.
+    pub restart: bool,
 }
 
 impl Session {
@@ -78,6 +109,19 @@ impl Session {
             true => None,
             false => Some(self.ink_sent.map_or_else(Instant::now, |t| t + ink_frame())),
         }
+    }
+}
+
+#[cfg(test)]
+impl Session {
+    /// Pretend nothing was touched for `d`.
+    pub fn untouched_for(&mut self, d: Duration) {
+        self.sleep.touched(Instant::now() - d);
+    }
+
+    /// Check the battery on the next turn rather than a minute on.
+    pub fn check_battery_now(&mut self) {
+        self.battery_at = None;
     }
 }
 
@@ -94,9 +138,16 @@ impl Session {
             flash_next: false,
             shown: None,
             pen_app: None,
+            pen_finger: None,
+            flash: None,
             hold_until: None,
+            input_at: None,
             ink: DirtyRect::default(),
             ink_sent: None,
+            battery_at: None,
+            empty_reads: 0,
+            off: false,
+            restart: false,
         }
     }
 }
@@ -119,6 +170,9 @@ pub fn run(display: &mut dyn Display, window: &MinimalSoftwareWindow, host: &UiH
 
         input.clear();
         cx.display.poll_input(&mut input);
+        if log_frames() && input.iter().any(|e| matches!(e, InputEvent::PointerUp { .. })) {
+            cx.s.input_at.get_or_insert_with(Instant::now);
+        }
         for &event in &input {
             if !cx.handle(event) {
                 cx.flush();
@@ -152,12 +206,39 @@ pub fn run(display: &mut dyn Display, window: &MinimalSoftwareWindow, host: &UiH
         // them go: a page left was saved).
         let held = cx.shown_index().and_then(|i| cx.with_index(i, |app, _| app.open_files())).unwrap_or_default();
         host.sync.hold(&held);
+        // Turning off: the battery-empty screen stays on the glass.
+        if cx.s.off {
+            cx.display.wait(MAX_IDLE);
+            continue;
+        }
         if host.take_sleep_request() {
             cx.toggle_sleep();
         }
-        let busy = host.services.borrow().power.busy_for();
-        if cx.s.sleep.ready_to_suspend(Instant::now(), busy) {
-            cx.suspend();
+        // An update is in place (Settings > About): save, and let main exit
+        // so run-nib.sh starts the new nib.
+        if host.take_restart_request() {
+            cx.flush();
+            cx.save_all();
+            cx.s.restart = true;
+            return;
+        }
+        let now = Instant::now();
+        if cx.s.sleep.idle_due(now, host.sleep_after()) {
+            eprintln!("nib-tablet: nothing touched for a while; sleeping");
+            cx.fall_asleep();
+        }
+        if !cx.s.sleep.is_asleep() && !cx.check_battery(now) {
+            return;
+        }
+        // The power chip's timer is a sysfs read: only when a suspend is due.
+        if cx.s.sleep.deadline().is_some_and(|t| t <= Instant::now()) {
+            let busy = host.services.borrow().power.busy_for();
+            if cx.s.sleep.ready_to_suspend(Instant::now(), busy) && !cx.suspend() {
+                return;
+            }
+        }
+        if cx.s.off {
+            continue;
         }
         // Asleep, the sleep screen is already on the glass. Drawing anything
         // (a clock tick under it) would restart the power chip's timer and
@@ -218,7 +299,7 @@ impl Ctx<'_> {
         let app = apps.get_mut(index)?;
         let (panel, stride) = self.display.pixels_mut();
         let mut turned = None;
-        let mut cx = AppCx { host: self.host, ink: &mut self.s.drawing, panel, stride, updates: &mut self.s.updates, turned: &mut turned };
+        let mut cx = AppCx { host: self.host, ink: &mut self.s.drawing, panel, stride, updates: &mut self.s.updates, turned: &mut turned, flash: &mut self.s.flash };
         let out = f(app.as_mut(), &mut cx);
         if let Some(flash) = turned {
             // The page changed under the finger: nothing is left to settle;
@@ -262,15 +343,22 @@ impl Ctx<'_> {
         self.s.shown = shown;
     }
 
-    /// Pen input to the app that got the pen down. False if there is none.
-    fn pen(&mut self, event: InputEvent) -> bool {
-        let Some(index) = self.s.pen_app else { return false };
-        self.with_index(index, |app, cx| app.pen(cx, event)).is_some()
+    /// Pen input to the app that got the pen down: None if there is none,
+    /// else whether it used it.
+    fn pen(&mut self, event: InputEvent) -> Option<bool> {
+        let index = self.s.pen_app?;
+        self.with_index(index, |app, cx| app.pen(cx, event))
     }
 
     /// Route one input event. Returns false to quit.
     fn handle(&mut self, event: InputEvent) -> bool {
+        if self.s.off {
+            return event != InputEvent::Quit;
+        }
         let asleep = self.s.sleep.is_asleep();
+        if !asleep && event != InputEvent::Quit {
+            self.s.sleep.touched(Instant::now());
+        }
         match event {
             InputEvent::Quit => return false,
             InputEvent::PowerKey { pressed } => match self.s.sleep.on_power_key(pressed, Instant::now()) {
@@ -279,17 +367,32 @@ impl Ctx<'_> {
                 PowerAction::None => {}
             },
             _ if asleep => {}
-            InputEvent::PenDown { .. } => {
+            // Behind a passcode screen: no ink, only taps on the pad.
+            InputEvent::PenDown { .. } | InputEvent::PenMove { .. } | InputEvent::PenUp if self.passcode_up() => {}
+            InputEvent::PenDown { x, y, .. } => {
                 self.s.pen_app = self.shown_index();
-                self.pen(event);
+                if self.pen(event) == Some(false) {
+                    // Not the app's: the pen taps and scrolls like a finger.
+                    self.s.pen_finger = Some((x, y));
+                    self.touch(InputEvent::PointerDown { x, y });
+                }
+            }
+            InputEvent::PenMove { x, y, .. } if self.s.pen_finger.is_some() => {
+                self.s.pen_finger = Some((x, y));
+                self.touch(InputEvent::PointerMove { x, y });
             }
             InputEvent::PenMove { .. } => {
                 self.pen(event);
             }
+            InputEvent::PenUp if self.s.pen_finger.is_some() => {
+                let (x, y) = self.s.pen_finger.take().unwrap_or_default();
+                self.touch(InputEvent::PointerUp { x, y });
+                self.s.pen_app = None;
+            }
             InputEvent::PenUp => {
                 // A stroke ends in the app it started in, even if the page
                 // changed meanwhile; with none, the ink layer just lets go.
-                if !self.pen(event) {
+                if self.pen(event).is_none() {
                     let (panel, stride) = self.display.pixels_mut();
                     self.s.drawing.pen_up(Instant::now(), panel, stride, &mut self.s.updates);
                 }
@@ -309,6 +412,7 @@ impl Ctx<'_> {
                 // The shown app says what the finger is on: its UI, its page
                 // to scroll, or nothing (a palm).
                 let surface = match self.shown_index() {
+                    _ if self.passcode_up() => Surface::Ui,
                     Some(i) => self.with_index(i, |app, cx| app.surface(cx, x, y)).unwrap_or(Surface::Ui),
                     None => Surface::Ui,
                 };
@@ -348,11 +452,18 @@ impl Ctx<'_> {
                 }
             }
             Gesture::ScrollEnd => {}
+            Gesture::SwipeDown if self.passcode_up() => {}
             Gesture::SwipeDown => {
                 self.host.ui.set_sidebar_open(false);
                 self.host.ui.set_quick_open(true);
             }
         }
+    }
+
+    /// A passcode screen is up (the lock after sleep, or changing it): it
+    /// takes every tap, and nothing inks or opens under it.
+    fn passcode_up(&self) -> bool {
+        crate::app::LockUi::get(&self.host.ui).get_locked() || !crate::app::PasscodeUi::get(&self.host.ui).get_step().is_empty()
     }
 
     fn toggle_sleep(&mut self) {
@@ -372,20 +483,75 @@ impl Ctx<'_> {
         self.s.sleep.fall_asleep(light, Instant::now());
     }
 
-    /// Suspend now (blocks on the device until resume).
-    fn suspend(&mut self) {
-        eprintln!("nib-tablet: suspending");
-        let outcome = self.host.services.borrow_mut().power.suspend();
+    /// Suspend now (blocks on the device until resume), with an alarm to
+    /// wake and check the battery. Returns false to quit.
+    fn suspend(&mut self) -> bool {
+        let percent = self.host.services.borrow().battery.status().map_or(100, |s| s.percent);
+        let alarm = sleep::alarm_after(percent);
+        eprintln!("nib-tablet: suspending at {percent}%; checking the battery in {} min", alarm.as_secs() / 60);
+        let outcome = self.host.services.borrow_mut().power.suspend(Some(alarm));
         eprintln!("nib-tablet: suspend returned {outcome:?}");
         match outcome {
             Ok(nib_system::SuspendOutcome::StayAsleep) => {}
             // Never slept (a device was busy): stay on the sleep screen and retry.
             Ok(nib_system::SuspendOutcome::Failed) => {
-                if !self.s.sleep.suspend_failed(Instant::now()) {
-                    eprintln!("nib-tablet: giving up on suspend; staying on the sleep screen");
-                }
+                let wait = self.s.sleep.suspend_failed(Instant::now());
+                eprintln!("nib-tablet: suspend refused; trying again in {} s", wait.as_secs());
             }
+            Ok(nib_system::SuspendOutcome::Alarm) => return self.alarm_woke(),
             Ok(nib_system::SuspendOutcome::Resumed) | Err(_) => self.wake(),
+        }
+        true
+    }
+
+    /// The alarm woke the tablet: turn off if the battery is empty, else
+    /// sleep again. Nothing is drawn either way unless it turns off.
+    fn alarm_woke(&mut self) -> bool {
+        let read = |cx: &Self| cx.host.services.borrow().battery.status().ok().filter(sleep::battery_empty);
+        if read(self).is_some() {
+            std::thread::sleep(RECHECK);
+            if let Some(status) = read(self) {
+                return self.power_off(status.percent);
+            }
+        }
+        self.s.sleep.sleep_again(Instant::now());
+        true
+    }
+
+    /// Awake, every [`BATTERY_CHECK`]: turn off once two checks in a row
+    /// find the battery empty. Returns false to quit.
+    fn check_battery(&mut self, now: Instant) -> bool {
+        if self.s.battery_at.is_some_and(|t| now < t) {
+            return true;
+        }
+        self.s.battery_at = Some(now + BATTERY_CHECK);
+        let Ok(status) = self.host.services.borrow().battery.status() else { return true };
+        self.s.empty_reads = if sleep::battery_empty(&status) { self.s.empty_reads + 1 } else { 0 };
+        self.s.empty_reads < 2 || self.power_off(status.percent)
+    }
+
+    /// Save, draw the battery-empty screen (it stays on the glass with the
+    /// power off), and turn the tablet off. Returns false to quit (it
+    /// can't turn off, e.g. in the simulator).
+    fn power_off(&mut self, percent: u8) -> bool {
+        eprintln!("nib-tablet: on battery at {percent}%: turning off");
+        self.save_all();
+        self.s.sleep.wake();
+        self.host.refresh_status();
+        self.host.ui.set_sleeping(false);
+        self.host.ui.set_battery_empty(true);
+        let _ = self.host.services.borrow_mut().frontlight.set_percent(0);
+        self.full_frame();
+        std::thread::sleep(OFF_SETTLE);
+        match self.host.services.borrow_mut().power.power_off() {
+            Ok(()) => {
+                self.s.off = true;
+                true
+            }
+            Err(e) => {
+                eprintln!("nib-tablet: can't turn off ({e}); quitting");
+                false
+            }
         }
     }
 
@@ -394,6 +560,8 @@ impl Ctx<'_> {
             let _ = self.host.services.borrow_mut().frontlight.set_percent(light);
         }
         self.host.refresh_status();
+        // Set under the sleep screen: what was open never shows before it.
+        self.host.wake_lock.borrow_mut().lock(&self.host.ui);
         self.host.ui.set_sleeping(false);
         self.full_frame();
     }
@@ -409,7 +577,9 @@ impl Ctx<'_> {
     }
 
     fn render(&mut self) {
+        let fast = self.host.fast_area();
         let (drawing, display, updates) = (&mut self.s.drawing, &mut *self.display, &mut self.s.updates);
+        let start = Instant::now();
         self.window.draw_if_needed(|renderer| {
             let (shadow, shadow_stride) = drawing.shadow_mut();
             let region = renderer.render(shadow, shadow_stride);
@@ -418,8 +588,14 @@ impl Ctx<'_> {
                 let rect = DirtyRect::new(pos.x as u32, pos.y as u32, size.width, size.height);
                 drawing.compose(panel, stride, rect);
                 drawing.redrawn(rect);
-                // Colour waveforms only where there is colour.
-                updates.extend(refresh::split(panel, stride, rect));
+                // Colour waveforms only where there is colour; the passcode
+                // dots fast.
+                updates.extend(refresh::fast_inside(panel, stride, rect, fast));
+            }
+            if log_frames() {
+                let area: u64 = region.iter().map(|(_, size)| size.width as u64 * size.height as u64).sum();
+                let (w, h) = display.size();
+                eprintln!("nib-tablet: {} frame rendered ({:.0}% of the panel) in {:.1} ms", crate::display::log_time(), 100.0 * area as f32 / (w * h) as f32, start.elapsed().as_secs_f32() * 1000.0);
             }
         });
     }
@@ -486,9 +662,18 @@ impl Ctx<'_> {
         self.send_ink(true);
         self.s.hold_until = None;
         let mut updates = std::mem::take(&mut self.s.updates);
+        if let Some((area, covers)) = self.s.flash.take() {
+            updates.retain(|u| u.1 == Refresh::Fast || u.0.intersect(covers) != u.0);
+            if !area.is_empty() {
+                updates.push((area, Refresh::Full));
+            }
+        }
         updates.dedup();
         if !updates.is_empty() {
             self.display.present_all(&updates);
+            if let Some(at) = self.s.input_at.take() {
+                eprintln!("nib-tablet: {} frame out {:.0} ms after the finger lifted", crate::display::log_time(), at.elapsed().as_secs_f32() * 1000.0);
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
-// Large left drawer under the status bar: navigation, pinned apps, pinned
-// views, settings. No current-page marker: the page is visible beside it.
+// Large left drawer under the status bar: navigation, the views (Recent,
+// Trash), settings. No current-page marker: the page is visible beside it.
 import { Theme, Entry } from "theme.slint";
 import { Shell } from "data.slint";
 import { ListRow, SectionHeader } from "widgets.slint";
@@ -7,12 +7,14 @@ import { ListRow, SectionHeader } from "widgets.slint";
 export component Sidebar inherits Rectangle {
     in property <string> backend;
     callback open(Entry);
-    width: 340px;
+    width: 360px;
     background: Theme.paper;
 
     VerticalLayout {
-        padding-top: 6px;
-        padding-bottom: 10px;
+        padding-top: Theme.gap;
+        padding-bottom: Theme.pad;
+        padding-left: Theme.gap;
+        padding-right: Theme.gap;
 
         ListRow {
             icon: "home"; title: "Home"; divider: false; inset: 8px;
@@ -28,22 +30,10 @@ export component Sidebar inherits Rectangle {
         }
 
         HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 20px;
-            padding-top: 6px;
-            SectionHeader { text: "PINNED"; action: "Edit"; }
-        }
-        for e in Shell.pinned: ListRow {
-            icon: e.icon; title: e.name; divider: false; inset: 8px;
-            trailing: e.kind == "app" ? "app" : "";
-            clicked => { root.open(e); }
-        }
-
-        HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 20px;
-            padding-top: 6px;
-            SectionHeader { text: "VIEWS"; action: "Edit"; }
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: Theme.gap;
+            SectionHeader { text: "VIEWS"; }
         }
         for e in Shell.views: ListRow {
             icon: e.icon; title: e.name; divider: false; inset: 8px;
@@ -52,14 +42,14 @@ export component Sidebar inherits Rectangle {
 
         Rectangle { vertical-stretch: 1; }
 
-        Rectangle { height: 1px; background: Theme.line; }
         ListRow {
             icon: "settings"; title: "Settings"; divider: false; inset: 8px;
             clicked => { root.open({ id: "settings", name: "Settings", icon: "settings", kind: "page" }); }
         }
         HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 20px;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 4px;
             Text {
                 text: "nib 0.1 · " + root.backend;
                 font-size: Theme.font-small;
@@ -68,12 +58,7 @@ export component Sidebar inherits Rectangle {
         }
     }
 
-    // Right edge: ink rule plus hard shadow strip.
-    Rectangle {
-        x: parent.width;
-        width: Theme.shadow;
-        background: Theme.ink;
-    }
+    // Right edge: an ink rule (no shadow: it would be one more thing to draw).
     Rectangle {
         x: parent.width - Theme.stroke;
         width: Theme.stroke;

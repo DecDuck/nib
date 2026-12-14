@@ -5,6 +5,9 @@ Build, deploy and the device survey are covered in `docs/tablet.md` and `docs/sy
 (users, tablet sign-in) and its web UI (`web/`) in `docs/server.md`. This file is about
 **designing for e-ink**. Read it before touching `crates/nib-tablet/ui/*.slint`.
 
+Drawing nib's files (ink, the `.ink` and notes formats, document pages, previews) is `crates/nib-render`, shared
+with the server, which draws the web UI's previews with it: keep Slint and the screen out of it.
+
 Apps (the notebook, and any new one) are modules: `src/apps/<id>/` and `ui/apps/<id>/`, registered in
 `src/apps/mod.rs`. See "Apps" in `docs/tablet.md` before adding one. The shell's Rust code never names an app; `app.slint` only places its page.
 
@@ -39,6 +42,7 @@ Apps (the notebook, and any new one) are modules: `src/apps/<id>/` and `ui/apps/
    - The reader shows no chrome while reading but the optional progress line; a tap in the middle of the page
      brings the menu's two thin bars. Its pen starts annotating, and the strip appearing shows it; the reader's
      dropups (go to page, font size, options) don't mark the button they hang from.
+   - The map's brush and zoom flyouts don't mark the current choice: the strip's brush and zoom cells show it.
    - **Do** mark a choice that isn't visible anywhere else, e.g. the notebook's eraser and move cells
      are inverted while they are on, picked files get a ticked box, and the sort menu ticks the current order.
 3. **No animations.** No `animate`, no transitions, no kinetic flourishes. Content jumps to its new state.
@@ -47,13 +51,22 @@ Apps (the notebook, and any new one) are modules: `src/apps/<id>/` and `ui/apps/
    (`apps/notebook/ask.rs`). Don't fade with greys: they need the slow waveforms.
 4. **Monochrome chrome.** UI is black on white with greys only for secondary text and hairlines.
    Colour is for content (ink, the brand mark), never for chrome state.
-5. **Hard edges over soft ones.** Floating panels get a 2 px ink outline and a solid offset shadow
-   (`Card` in `widgets.slint`), not blur or scrims: dimming the page behind an overlay
-   repaints the whole screen in dithered grey. Corners are nearly square (`Theme.radius` 4 px,
-   `Theme.radius-small` 2 px); don't add pill shapes or large radii.
-6. **Tight, but tappable.** The UI is dense: small padding (`Theme.pad`, `Theme.gap`), 48 px rows,
-   44 px controls (`Theme.control`). Don't go below 44 logical px for a touch target. Prefer one
-   clear action per row over dense toolbars.
+5. **Softly rounded, flat.** Corners are rounded but never pills: `Theme.radius-large` (16 px) for
+   floating panels, `Theme.radius` (12 px) for buttons, tiles, fields and thumbnails, `Theme.radius-small`
+   (8 px) for keys, check boxes and badges. Floating panels are `Card` (`widgets.slint`): white with a 2 px
+   ink outline, and no shadow, blur or scrim: each would be dithered grey, and dimming the page behind an
+   overlay repaints the whole screen. Where a panel joins another (a notebook flyout on its strip cell), square
+   only the corners that meet. The one round shape is the passcode pad's keys (`PinPad` in
+   `ui/passcode.slint`): that is what a passcode pad looks like. A dialog's main action is a filled
+   `TextButton` (`primary`): that is a role, fixed for the dialog, not a state that changes.
+6. **Spacious.** Lots of whitespace: pages have wide margins (`Theme.pad`, 28 px) and a gap between groups
+   (`Theme.section`, 36 px), things within a group sit `Theme.gap` (16 px) apart, rows are 60 px (76 px with a
+   detail line, `Theme.row`, `Theme.row-detail`) and controls 52 px (`Theme.control`). Separate with space
+   before rules: hairlines (`Theme.line`) only between list rows, no heavy ink rules across a page. Never go
+   below 44 logical px for a touch target, and prefer one clear action per row over dense toolbars. The
+   exception is chrome drawn over an app's page (the notebook's strip and flyouts, the reader's bars and
+   dropups): it uses `Compact` (44 px controls, 16 px padding) so it covers as little of the page as it can,
+   rounded like the rest.
 7. **Scrolling is the only drag, rendered fast.** Nothing else is dragged or long-pressed: moving files is
    select, then pick a folder (`manage.slint`). While a finger drags, every update goes out with the fast
    scroll waveform (`Refresh::Scroll`); one refresh "settles" the area when the drag ends: a quality one for lists, a flashing full
@@ -78,7 +91,12 @@ Apps (the notebook, and any new one) are modules: `src/apps/<id>/` and `ui/apps/
   `target/screenshots/*.png` before calling a UI change done.
 - Text input is the on-screen `Keyboard` (`ui/keyboard.slint`) with the shared `TextField` (`ui/widgets.slint`);
   use both for any new text input. Text is edited in Rust (see `Net.key`), because Slint strings have no substring. Shift isn't marked: the letters turning upper case already show it.
-- Design tokens live in `ui/theme.slint` (`Theme`). Use them instead of literal colours and sizes.
+- Digits only are the shared `NumberPad` (`ui/widgets.slint`); a passcode is `PinPad` (`ui/passcode.slint`), round keys with backspace on the right. Passcode digits
+  never reach Slint: it gets a dot per digit (`ui/passcode.slint`). The dots are pure black on white and
+  their place is published (`fast-*`), so a change inside it goes out with the fast waveform
+  (`refresh::fast_inside`): a dot fills as the finger lifts.
+- Design tokens live in `ui/theme.slint` (`Theme`, and `Compact` for chrome over an app's page). Use them
+  instead of literal colours and sizes.
 - The font is Inter, embedded from `ui/fonts/` (Regular 400, Bold 700, ExtraBold 800). Stick to those
   weights, or add the matching TTF next to them.
 - Never commit `libqsgepaper.so` or other files pulled from the device.

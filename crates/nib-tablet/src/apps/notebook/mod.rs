@@ -1,11 +1,12 @@
 //! The notebook app: notebooks (`.ink`, edited with the pen) and documents
-//! (PDF, EPUB) read page by page and annotated on top (reader mode). Its UI
+//! (PDF, EPUB, and images: MuPDF opens a picture as a one-page document)
+//! read page by page and annotated on top (reader mode). Its UI
 //! is `ui/apps/notebook/` and its state the `NotebookUi` global there.
 //!
 //! - `file.rs`: the notebook file format.
 //! - `run.rs`: the running app (open, save, pen, reader requests).
-//! - `reader.rs`, `book.rs`, `epub.rs`: documents (MuPDF), and `notes.rs`,
-//!   the notes kept on a document in its sidecar (`<file>.nib`).
+//! - `reader.rs`, `book.rs`: documents (MuPDF, through nib-render), and
+//!   `notes.rs`, the notes kept on a document in its sidecar (`<file>.nib`).
 //! - `ask.rs`, `script.rs`: the Ask brush, which writes a question to a
 //!   language model (through the nib server) and writes its reply back.
 //!
@@ -15,8 +16,6 @@
 
 mod ask;
 mod book;
-#[cfg(feature = "reader")]
-mod epub;
 mod file;
 mod notes;
 mod reader;
@@ -49,10 +48,18 @@ use crate::store::Item;
 pub static APP: AppDef = AppDef {
     id: "notebook",
     name: "Notebook",
+    icon: "notebook",
     file_types: &[
         FileType { ext: NOTEBOOK_EXT, label: "Notebook", icon: "notebook", mode: "edit", card: Card::Sheet, badge: false },
         FileType { ext: "pdf", label: "PDF", icon: "doc", mode: "read", card: Card::Page, badge: true },
         FileType { ext: "epub", label: "EPUB", icon: "book", mode: "read", card: Card::Page, badge: true },
+        FileType { ext: "png", label: "Image", icon: "photo", mode: "read", card: Card::Page, badge: true },
+        FileType { ext: "jpg", label: "Image", icon: "photo", mode: "read", card: Card::Page, badge: true },
+        FileType { ext: "jpeg", label: "Image", icon: "photo", mode: "read", card: Card::Page, badge: true },
+        FileType { ext: "gif", label: "Image", icon: "photo", mode: "read", card: Card::Page, badge: true },
+        FileType { ext: "bmp", label: "Image", icon: "photo", mode: "read", card: Card::Page, badge: true },
+        FileType { ext: "tif", label: "Image", icon: "photo", mode: "read", card: Card::Page, badge: true },
+        FileType { ext: "tiff", label: "Image", icon: "photo", mode: "read", card: Card::Page, badge: true },
     ],
     new_kinds: &[NewKind { id: "notebook", label: "Notebook", icon: "notebook" }],
     preview,
@@ -92,8 +99,13 @@ struct Requests {
 /// them). A document: its cover (EPUB) or the page it was left at (PDF).
 fn preview(cx: &PreviewCx, item: &Item) -> Preview {
     if item.ext == NOTEBOOK_EXT {
-        let nb = cx.lib.load_notebook(&item.path).unwrap_or_default();
-        return Preview::Now(sheet(&nb.visible_strokes(), cx.canvas_width));
+        // Made again only when the file (or the canvas it is drawn for) changes.
+        let key = crate::previews::PreviewKey { modified: item.modified, variant: item.size ^ ((cx.canvas_width as u64) << 40) };
+        let (path, canvas_width) = (item.path.clone(), cx.canvas_width);
+        return Preview::Kept {
+            key,
+            render: Box::new(move |lib| sheet(&lib.load_notebook(&path).unwrap_or_default().visible_strokes(), canvas_width)),
+        };
     }
     document_preview(cx, item)
 }
@@ -114,24 +126,12 @@ fn document_preview(_: &PreviewCx, _: &Item) -> Preview {
     Preview::None
 }
 
-/// Render `strokes` (canvas-relative panel pixels) so that a canvas
-/// `canvas_width` wide fills the preview's width. Ink above or left of the
-/// origin (an endless canvas panned that way) is shifted into view.
+/// `strokes` (canvas-relative panel pixels) on transparent, a canvas
+/// `canvas_width` wide filling the preview's width (`nib_render::preview`).
 fn sheet(strokes: &[StrokeData], canvas_width: f32) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
-    let (w, h) = SIZE;
-    let scale = if canvas_width > 0.0 { w as f32 / canvas_width } else { 1.0 };
-    let pts = || strokes.iter().flat_map(|s| s.pts.iter());
-    let min_x = pts().map(|p| p.x - p.r).fold(0.0, f32::min);
-    let min_y = pts().map(|p| p.y - p.r).fold(0.0, f32::min);
-    let mut ink = Ink::default();
-    ink.replace(strokes, (-min_x * scale, -min_y * scale), scale);
-    let mut px = vec![Bgrx::WHITE; (w * h) as usize];
-    ink.paint(&mut px, w as usize, DirtyRect::new(0, 0, w, h));
-    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
-    for (out, p) in buf.make_mut_slice().iter_mut().zip(&px) {
-        // Ink is never pure white, so untouched pixels become transparent.
-        *out = if *p == Bgrx::WHITE { slint::Rgba8Pixel::new(0, 0, 0, 0) } else { slint::Rgba8Pixel::new(p.r, p.g, p.b, 255) };
-    }
+    let image = nib_render::preview::sheet(strokes, canvas_width, SIZE);
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(image.width, image.height);
+    buf.make_mut_bytes().copy_from_slice(&image.data);
     buf
 }
 
@@ -246,15 +246,6 @@ mod tests {
         let at = |x: u32, y: u32| buf.as_slice()[(y * SIZE.0 + x) as usize];
         assert_eq!(at(120, 120).a, 255, "line lands at 600 * 0.2 = 120");
         assert_eq!(at(120, 40).a, 0, "paper is transparent");
-    }
-
-    #[test]
-    fn ink_left_of_the_origin_is_shifted_into_view() {
-        let red = Bgrx::new(200, 0, 0);
-        let pts = (0..=6).map(|i| Pt { x: -600.0 + i as f32 * 100.0, y: -100.0, r: 4.0 }).collect();
-        let buf = sheet(&[StrokeData { color: red, pts, layer: 0, highlight: false, halo: false }], 1200.0);
-        let at = |x: u32, y: u32| buf.as_slice()[(y * SIZE.0 + x) as usize];
-        assert_eq!(at(60, 1).a, 255, "the stroke now starts at the top-left");
     }
 
     #[test]

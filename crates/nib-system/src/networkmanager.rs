@@ -23,6 +23,7 @@ const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
 const PROPS: &str = "org.freedesktop.DBus.Properties";
 
 const DEVICE_TYPE_WIFI: u32 = 2;
@@ -69,14 +70,33 @@ impl NmWifi {
     pub fn connect() -> io::Result<Self> {
         let conn = Connection::system().map_err(to_io)?;
         let mut me = Self { conn, device: OwnedObjectPath::default(), pending: None, failed: None };
-        let devices: Vec<OwnedObjectPath> = me.call(NM_PATH, NM, "GetDevices", &())?.body().deserialize().map_err(to_io)?;
+        me.device = me.find_device()?;
+        Ok(me)
+    }
+
+    fn find_device(&self) -> io::Result<OwnedObjectPath> {
+        let devices: Vec<OwnedObjectPath> = self.call(NM_PATH, NM, "GetDevices", &())?.body().deserialize().map_err(to_io)?;
         for d in devices {
-            if me.get::<u32>(d.as_str(), DEVICE, "DeviceType")? == DEVICE_TYPE_WIFI {
-                me.device = d;
-                return Ok(me);
+            if self.get::<u32>(d.as_str(), DEVICE, "DeviceType")? == DEVICE_TYPE_WIFI {
+                return Ok(d);
             }
         }
         Err(io::Error::new(io::ErrorKind::NotFound, "NetworkManager has no Wi-Fi device"))
+    }
+
+    /// The device's state. NetworkManager can replace the device object (seen
+    /// across a suspend, `Devices/10` gone): then find it again rather than
+    /// failing every poll from then on.
+    fn current_state(&mut self) -> io::Result<u32> {
+        match self.device_state() {
+            Ok(state) => Ok(state),
+            Err(e) => {
+                let device = self.find_device().map_err(|_| e)?;
+                eprintln!("nib-system: Wi-Fi device is now {}", device.as_str());
+                self.device = device;
+                self.device_state()
+            }
+        }
     }
 
     fn call<B: serde::Serialize + DynamicType>(&self, path: &str, iface: &str, method: &str, body: &B) -> io::Result<Message> {
@@ -177,7 +197,7 @@ impl Wifi for NmWifi {
         if !self.get::<bool>(NM_PATH, NM, "WirelessEnabled")? {
             return Ok(WifiState::Off);
         }
-        let state = self.device_state()?;
+        let state = self.current_state()?;
         let active = if state == ACTIVATED { self.active_ssid() } else { None };
         if let Some(p) = &mut self.pending {
             if state == ACTIVATED && active.as_deref() == Some(p.ssid.as_str()) {
@@ -208,6 +228,16 @@ impl Wifi for NmWifi {
             Some((ssid, reason)) => WifiState::Failed { ssid: ssid.clone(), reason: reason.clone() },
             None => WifiState::Disconnected,
         })
+    }
+
+    /// The first address of the device's IPv4 configuration (`/` while it has none).
+    fn address(&mut self) -> io::Result<Option<String>> {
+        let config: OwnedObjectPath = self.get(self.device.as_str(), DEVICE, "Ip4Config")?;
+        if config.as_str() == "/" {
+            return Ok(None);
+        }
+        let data: Vec<HashMap<String, OwnedValue>> = self.get(config.as_str(), IP4, "AddressData")?;
+        Ok(data.into_iter().find_map(|a| a.get("address").and_then(|v| v.try_clone().ok()).and_then(|v| String::try_from(v).ok())))
     }
 
     fn set_enabled(&mut self, on: bool) -> io::Result<()> {

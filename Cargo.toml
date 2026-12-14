@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/nib-server",
     "crates/nib-client",
+    "crates/nib-render",
     "crates/nib-e2e",
     "crates/nib-sync",
     "crates/nib-system",
@@ -34,6 +35,8 @@ axum = { version = "0.8", features = ["json"] }
 base64 = "0.23"
 bytemuck = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
+# The tablet bundle (a .tar.gz): checked by the server, unpacked by the tablet.
+flate2 = "1"
 futures = "0.3"
 getrandom = "0.4"
 minifb = "0.29"
@@ -51,11 +54,13 @@ slint-build = "1.19"
 # Postgres only, checked at compile time against `.sqlx` (or a live DATABASE_URL).
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "migrate", "uuid", "chrono"] }
 syn = "3"
+tar = "0.4"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 
 nib-server = { path = "crates/nib-server" }
 nib-client = { path = "crates/nib-client" }
+nib-render = { path = "crates/nib-render" }
 nib-sync = { path = "crates/nib-sync" }
 nib-system = { path = "crates/nib-system" }
 quill = { path = "crates/quill" }

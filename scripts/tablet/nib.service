@@ -1,0 +1,41 @@
+# ON THE TABLET: nib instead of xochitl, from boot. Installed by boot.sh.
+#
+# nib lives on /data (unencrypted, kept by OS updates) and starts before the
+# encrypted /home exists: its passcode screen unlocks /home (pincode-rs, see
+# crates/nib-tablet/src/unlock.rs), as xochitl's would. While it runs it
+# holds /run/nib/screen, and xochitl (xochitl-nib.conf) doesn't start. When
+# nib quits or can't start, run-nib.sh brings xochitl back; so does stopping
+# this, or this failing (OnFailure).
+#
+# After keystore.service: pincode-rs needs the key store it sets up.
+# No default dependencies: those would order it after units that wait for
+# /home, which waits for the passcode this asks for.
+#
+# Skipped (xochitl unlocks and stays) when nib isn't installed, or
+# /data/nib/USE_XOCHITL exists.
+[Unit]
+Description=nib, in place of xochitl
+DefaultDependencies=no
+After=data.mount dbus.socket dev-dri-card0.device tee-supplicant.service keystore.service systemd-logind.service
+Requires=data.mount
+Wants=tee-supplicant.service
+Before=xochitl.service shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/data/nib/nib-tablet
+ConditionPathExists=!/data/nib/USE_XOCHITL
+OnFailure=xochitl.service
+
+[Service]
+Type=simple
+# Before the unit counts as started, so xochitl (ordered after it) sees it.
+ExecStartPre=/bin/mkdir -p /run/nib
+ExecStartPre=/bin/touch /run/nib/screen
+ExecStart=/data/nib/run-nib.sh 0
+ExecStopPost=/bin/rm -f /run/nib/screen
+# Stopped (SIGTERM) is how it is meant to end, not a failure.
+SuccessExitStatus=143
+# run-nib.sh hands the panel back; give it time to.
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

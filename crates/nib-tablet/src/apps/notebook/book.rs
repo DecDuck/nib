@@ -16,23 +16,13 @@ use std::time::Duration;
 
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 
-/// The Paper Pro's resolution: 1620 x 2160 px on a 11.8" diagonal.
-pub const PANEL_DPI: f32 = 229.0;
-/// Font size (points) for reflowable documents until the reader changes it.
-pub const DEFAULT_FONT_SIZE: f32 = 12.0;
+pub use nib_render::document::{DEFAULT_FONT_SIZE, Placement};
+
 pub const FONT_SIZES: (f32, f32) = (7.0, 32.0);
 /// Rendered pages kept: the current one and those around it.
 const CACHE: usize = 5;
 /// Longest wait for the worker (opening a huge file, a slow first page).
 const TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Where a page sits on its image: page point `p` is at
-/// `origin + p * scale` (canvas pixels).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Placement {
-    pub origin: (f32, f32),
-    pub scale: f32,
-}
 
 #[derive(Clone)]
 pub struct Rendered {
@@ -69,9 +59,9 @@ pub struct Book {
 }
 
 /// A preview of the document at `path`, `size` pixels with the picture
-/// fitted and centred on white: an EPUB's cover image (`epub.rs`) if it has
-/// one, else `page` (the first page for a reflowable book). Slow (it opens
-/// the document): call it off the UI thread.
+/// fitted and centred on white (`nib_render::document::thumbnail`): an
+/// EPUB's cover, else `page`. Slow (it opens the document): call it off the
+/// UI thread.
 pub fn thumbnail(path: &Path, page: usize, size: (u32, u32)) -> Result<SharedPixelBuffer<Rgb8Pixel>, String> {
     worker::thumbnail(path, page, size)
 }
@@ -176,7 +166,9 @@ impl Book {
 #[cfg(feature = "reader")]
 mod worker {
     use super::*;
-    use mupdf::{Colorspace, Context, Document, Matrix};
+    use nib_render::document::{self, PANEL_DPI, Source, mupdf};
+    use nib_render::preview::Rgb;
+    use mupdf::{Context, Document};
 
     /// Page margins for reflowable documents (MuPDF's default is none).
     const USER_CSS: &str = "@page { margin: 1.3cm 1.2cm 1.5cm 1.2cm; }";
@@ -224,56 +216,19 @@ mod worker {
     }
 
     pub fn thumbnail(path: &Path, page: usize, size: (u32, u32)) -> Result<SharedPixelBuffer<Rgb8Pixel>, String> {
-        if let Some((bytes, media)) = crate::apps::notebook::epub::cover(path) {
-            match Document::from_bytes(&bytes, &media).and_then(|doc| render(&doc, 0, size, None)) {
-                Ok(r) => return Ok(r.image),
-                Err(e) => eprintln!("nib-tablet: cover of {}: {e}", path.display()),
-            }
-        }
-        (|| {
-            let mut doc = Document::open(path.to_string_lossy().as_ref())?;
-            let page = if doc.is_reflowable()? {
-                // A small page, so the first one shows a good part of the text.
-                doc.layout(360.0, 450.0, DEFAULT_FONT_SIZE)?;
-                0
-            } else {
-                page.min(doc.page_count()?.max(1) as usize - 1)
-            };
-            render(&doc, page, size, None).map(|r| r.image)
-        })()
-        .map_err(|e: mupdf::Error| e.to_string())
+        document::thumbnail(Source::Path(path), page, size).map(|image| buffer(&image))
     }
 
-    /// Render `page` centred on a white canvas-sized image, fitted to it, or
-    /// at `fixed_scale` (reflowable pages, which are the canvas size).
+    /// Render `page` centred on a white canvas-sized image (`document::render`).
     fn render(doc: &Document, page: usize, size: (u32, u32), fixed_scale: Option<f32>) -> Result<Rendered, mupdf::Error> {
-        let page = doc.load_page(page as i32)?;
-        let b = page.bounds()?;
-        let (bw, bh) = ((b.x1 - b.x0).max(1.0), (b.y1 - b.y0).max(1.0));
-        let scale = fixed_scale.unwrap_or_else(|| (size.0 as f32 / bw).min(size.1 as f32 / bh));
-        let pix = page.to_pixmap(&Matrix::new_scale(scale, scale), &Colorspace::device_rgb(), false, true)?;
-        let (pw, ph, stride) = (pix.width() as usize, pix.height() as usize, pix.stride() as usize);
-        let (cw, ch) = (size.0 as usize, size.1 as usize);
-        let (ox, oy) = (cw.saturating_sub(pw) / 2, ch.saturating_sub(ph) / 2);
-        let mut image = SharedPixelBuffer::<Rgb8Pixel>::new(size.0, size.1);
-        let dst = image.make_mut_bytes();
-        dst.fill(255);
-        let samples = pix.samples();
-        let n = pix.n() as usize;
-        let (w, h) = (pw.min(cw), ph.min(ch));
-        for y in 0..h {
-            let src = &samples[y * stride..y * stride + w * n];
-            let row = &mut dst[((oy + y) * cw + ox) * 3..][..w * 3];
-            if n == 3 {
-                row.copy_from_slice(src);
-            } else {
-                for (d, s) in row.chunks_exact_mut(3).zip(src.chunks_exact(n)) {
-                    d.copy_from_slice(&s[..3]);
-                }
-            }
-        }
-        let origin = (ox as f32 - b.x0 * scale, oy as f32 - b.y0 * scale);
-        Ok(Rendered { image, place: Placement { origin, scale } })
+        let (image, place) = document::render(doc, page, size, fixed_scale)?;
+        Ok(Rendered { image: buffer(&image), place })
+    }
+
+    fn buffer(image: &Rgb) -> SharedPixelBuffer<Rgb8Pixel> {
+        let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(image.width, image.height);
+        buf.make_mut_bytes().copy_from_slice(&image.data);
+        buf
     }
 }
 
@@ -295,9 +250,10 @@ mod worker {
 #[cfg(all(test, feature = "reader"))]
 mod tests {
     use super::*;
+    use nib_render::document::PANEL_DPI;
 
     fn sample(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/testdata").join(name)
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../nib-render/src/testdata").join(name)
     }
 
     #[test]
@@ -332,19 +288,10 @@ mod tests {
     }
 
     #[test]
-    fn thumbnails_are_the_cover_or_a_page() {
-        let size = (240, 300);
-        let px = |b: &SharedPixelBuffer<Rgb8Pixel>, x: u32, y: u32| b.as_slice()[(y * size.0 + x) as usize];
-        // The EPUB's cover is teal, fitted to the height (2:3 in 4:5).
-        let cover = thumbnail(&sample("sample.epub"), 0, size).unwrap();
-        assert_eq!((cover.width(), cover.height()), size);
-        let c = px(&cover, 120, 30);
-        assert!(c.g > c.r + 40 && c.b > c.r + 40, "teal cover, got {c:?}");
-        assert_eq!(px(&cover, 2, 150), Rgb8Pixel::new(255, 255, 255), "white beside the cover");
-        // A PDF's page: page 2 has its red box, like every page.
-        let page = thumbnail(&sample("sample.pdf"), 1, size).unwrap();
-        assert!(page.as_slice().iter().any(|p| p.r > 180 && p.g < 100), "the red box shows");
-        assert!(thumbnail(&sample("sample.pdf"), 99, size).is_ok(), "a page past the end is the last");
+    fn thumbnails_come_from_nib_render() {
+        let cover = thumbnail(&sample("sample.epub"), 0, (240, 300)).unwrap();
+        assert_eq!((cover.width(), cover.height()), (240, 300));
+        assert!(thumbnail(&sample("missing.pdf"), 0, (240, 300)).is_err());
     }
 
     #[test]
