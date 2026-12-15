@@ -382,16 +382,19 @@ Two images (three with the tablet bundle) and a Helm chart, `deploy/helm/nib`. T
 [cert-manager](https://cert-manager.io) in the cluster, for the ingress certificate and for TLS to Postgres.
 
 ```sh
-docker build -f crates/nib-server/Dockerfile -t <registry>/nib-server:<tag> .   # from the repository root
-docker build -t <registry>/nib-web:<tag> web
 helm install nib deploy/helm/nib \
-  --set server.image.repository=<registry>/nib-server --set web.image.repository=<registry>/nib-web \
-  --set server.image.tag=<tag> --set web.image.tag=<tag> \
   --set ingress.host=nib.example.com --set ingress.tls.certManager.issuer=<your ClusterIssuer>
 ```
 
-- **Images**: `values.yaml` has placeholder repositories (`registry.example.com/nib/...`); the tags default to the
-  chart's `appVersion`. nib-server's image is distroless (no shell), runs as `nonroot` and checks its queries against
+- **Images**: `.github/workflows/images.yml` builds both and pushes them to `ghcr.io/decduck/nib-server` and
+  `ghcr.io/decduck/nib-web`, the chart's default repositories. A push to master is tagged `master` and
+  `sha-<commit>`; a tag `v<version>` is tagged `<version>`, `<major>.<minor>` and `latest`, and must match the
+  chart's `appVersion` (the workflow fails otherwise), which is the tag the chart uses by default. So a release is:
+  bump `appVersion` in `Chart.yaml`, commit, tag `v<appVersion>`, push the tag. To run an unreleased build, set
+  `server.image.tag` and `web.image.tag` to `sha-<commit>`. Pull requests build both and push nothing. The images
+  are linux/amd64. To build your own: `docker build -f crates/nib-server/Dockerfile -t <registry>/nib-server:<tag> .`
+  (from the repository root) and `docker build -t <registry>/nib-web:<tag> web`, then set `server.image.repository`
+  and `web.image.repository`. nib-server's image is distroless (no shell), runs as `nonroot` and checks its queries against
   `.sqlx/`, so the build needs no database. The web image is the self-contained Nuxt build on `node:24-slim`, run as
   `node`. Both run with a read-only root filesystem and no capabilities.
 - **Routing**: one ingress for one host. `/api` goes to nib-server unchanged, everything else to the web UI. The web

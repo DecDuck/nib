@@ -7,9 +7,10 @@ imagePullSecrets: []
 
 server:
   image:
-    # Placeholder: where you push the image from crates/nib-server/Dockerfile.
-    repository: registry.example.com/nib/nib-server
-    # Empty: the chart's appVersion.
+    # Built from crates/nib-server/Dockerfile by .github/workflows/images.yml.
+    repository: ghcr.io/decduck/nib-server
+    # Empty: the chart's appVersion (pushed for tag v<appVersion>). `master` or
+    # `sha-<commit>` for an unreleased build.
     tag: ""
     pullPolicy: IfNotPresent
   # Migrations run at startup; a Postgres advisory lock keeps replicas from racing.
@@ -71,8 +72,9 @@ server:
 
 web:
   image:
-    # Placeholder: where you push the image from web/Dockerfile.
-    repository: registry.example.com/nib/nib-web
+    # Built from web/Dockerfile by .github/workflows/images.yml.
+    repository: ghcr.io/decduck/nib-web
+    # As server.image.tag.
     tag: ""
     pullPolicy: IfNotPresent
   replicas: 1
