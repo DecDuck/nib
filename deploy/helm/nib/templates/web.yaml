@@ -31,7 +31,7 @@ spec:
           securityContext:
             {{- include "nib.securityContext" . | nindent 12 }}
           env:
-            # Server-side rendering calls nib-server directly, not through the ingress.
+            # Server-side rendering calls nib-server directly, not through the Gateway.
             - name: NUXT_API_URL
               value: "http://{{ include "nib.fullname" . }}-server:3000/api"
             {{- with .Values.web.env }}

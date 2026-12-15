@@ -30,12 +30,8 @@ app.kubernetes.io/component: {{ .component }}
 {{- if .Values.publicUrl -}}
 {{- .Values.publicUrl | trimSuffix "/" -}}
 {{- else -}}
-{{- printf "%s://%s" (ternary "https" "http" .Values.ingress.tls.enabled) .Values.ingress.host -}}
+{{- printf "https://%s" .Values.route.host -}}
 {{- end -}}
-{{- end -}}
-
-{{- define "nib.ingressTlsSecret" -}}
-{{- .Values.ingress.tls.secretName | default (printf "%s-tls" (include "nib.fullname" .)) -}}
 {{- end -}}
 
 {{/* Your own Postgres: the Secret with DATABASE_URL. */}}

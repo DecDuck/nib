@@ -2,8 +2,8 @@ apiVersion: v2
 name: nib
 description: >-
   The cloud side of nib: nib-server (the API), its web UI, and a Postgres for them (or your own).
-  Uses cert-manager for the ingress certificate and for TLS to Postgres.
+  Routed by a Gateway API HTTPRoute; uses cert-manager for TLS to Postgres.
 type: application
-version: 0.3.0
+version: 0.4.0
 # The default image tag for nib-server and the web UI.
 appVersion: "0.1.0"

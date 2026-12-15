@@ -17,7 +17,7 @@ OpenAPI spec generated from the code (oasgen), and `nib-client` is a typed clien
 Everything nib-server serves is under `/api` (`BASE` in `lib.rs`): `/api/me`, `/api/openapi.json`, and so on. The spec's
 paths are relative to that (its `servers` entry says so), so a client's base URL ends in `/api`. One prefix lets a
 reverse proxy put the API and the web UI on one host without rewriting paths: the Nuxt dev server in development, the
-ingress in production.
+chart's HTTPRoute in production.
 
 ## Running it
 
@@ -345,7 +345,7 @@ one user's devices; screen sharing and notifications are to come this way.
   a transaction, an event goes out when it commits, so a device never hears of a change it can't read yet. Each
   process has one listening connection and fans events out to its own sockets (`live::Hub`); after that connection
   drops and comes back, every socket gets `resync`.
-- **Not HTTP/3.** WebSocket over HTTP/1.1 goes through any ingress and needs nothing new on the tablet (it is an
+- **Not HTTP/3.** WebSocket over HTTP/1.1 goes through any proxy and needs nothing new on the tablet (it is an
   upgrade of a `reqwest` request, through the same rustls setup). Streams of their own per feature (screen frames
   apart from control messages) would be the reason to move to WebTransport; `NOTIFY` payloads (8000 bytes) are also
   too small for screen frames, which will need a relay of their own between replicas (or sticky sessions).
@@ -378,12 +378,14 @@ port, and drives it through `nib-client`.
 
 ## Deploying
 
-Two images (three with the tablet bundle) and a Helm chart, `deploy/helm/nib`. The chart needs
-[cert-manager](https://cert-manager.io) in the cluster, for the ingress certificate and for TLS to Postgres.
+Two images (three with the tablet bundle) and a Helm chart, `deploy/helm/nib`. The chart needs the
+[Gateway API](https://gateway-api.sigs.k8s.io) and a Gateway to attach to, and [cert-manager](https://cert-manager.io)
+for TLS to Postgres.
 
 ```sh
 helm install nib deploy/helm/nib \
-  --set ingress.host=nib.example.com --set ingress.tls.certManager.issuer=<your ClusterIssuer>
+  --set route.host=nib.example.com \
+  --set 'route.parentRefs[0].name=<your Gateway>' --set 'route.parentRefs[0].namespace=<its namespace>'
 ```
 
 - **Images**: `.github/workflows/images.yml` builds both and pushes them to `ghcr.io/decduck/nib-server` and
@@ -397,12 +399,13 @@ helm install nib deploy/helm/nib \
   and `web.image.repository`. nib-server's image is distroless (no shell), runs as `nonroot` and checks its queries against
   `.sqlx/`, so the build needs no database. The web image is the self-contained Nuxt build on `node:24-slim`, run as
   `node`. Both run with a read-only root filesystem and no capabilities.
-- **Routing**: one ingress for one host. `/api` goes to nib-server unchanged, everything else to the web UI. The web
-  UI's server-side rendering calls nib-server through its Service (`NUXT_API_URL`), not through the ingress.
-- **Ingress certificate**: `ingress.tls.certManager.issuer` names the issuer (a ClusterIssuer; set `issuerKind:
-  Issuer` for one in the release's namespace), and cert-manager keeps the certificate in `ingress.tls.secretName`
-  (default `<release>-nib-tls`). With no issuer, put a certificate in that Secret yourself; `ingress.tls.enabled:
-  false` for plain http.
+- **Routing**: one HTTPRoute for one host (`route.host`), attached to your Gateway (`route.parentRefs`; one in another
+  namespace must allow routes from the release's in its listener's `allowedRoutes`). `/api` goes to nib-server
+  unchanged, everything else to the web UI. The web UI's server-side rendering calls nib-server through its Service
+  (`NUXT_API_URL`), not through the Gateway. The chart refuses to render if the Gateway API isn't there;
+  `route.enabled: false` to route it yourself.
+- **Certificate**: the Gateway's listener does TLS for `route.host` (with cert-manager, annotate the Gateway); the
+  chart makes no certificate for it.
 - **Postgres** (`postgres.enabled`, the default): one `postgres:18` StatefulSet with a volume
   (`postgres.persistence`). The password is made up on first install and kept in a Secret (or `postgres.password`,
   or `postgres.existingSecret`); the Secret and the volume stay when the release is uninstalled. nib-server gets the
@@ -432,10 +435,11 @@ helm install nib deploy/helm/nib \
   `NIB_AI_CONFIG`. The API keys go in `server.ai.apiKeys` (a Secret the chart keeps, e.g. `ANTHROPIC_API_KEY`) or a
   Secret of yours, `server.ai.existingSecret`; either way each key becomes an environment variable for
   `api_key_env` to name.
-- **Uploads and WebSockets**: the default `ingress.annotations` are for ingress-nginx: bodies up to 260 MiB (synced
-  files go up whole) and an hour's read and send timeouts (the live connection). Set your controller's equivalents
-  if it isn't nginx.
-- **PUBLIC_URL** comes from `publicUrl`, or `https://<ingress.host>` (`http://` with `ingress.tls.enabled: false`).
+- **Uploads and WebSockets**: synced files go up whole (up to 256 MiB) and each tablet keeps a WebSocket open at
+  `/api/live`, pinged every 30 s. If your Gateway's default request timeout cuts those off, set `route.apiTimeouts`
+  (the `/api` rule's HTTPRoute `timeouts`, e.g. `request: 0s` for none). Body size limits aren't in the Gateway API:
+  set your implementation's own.
+- **PUBLIC_URL** comes from `publicUrl`, or `https://<route.host>`.
 - **First admin**: `kubectl exec -i deploy/<release>-nib-server -- nib-server add-user you@example.com "Your Name"
   --admin`, with the password on stdin; `nib-server set-password <email>` the same way for a forgotten one. The
   chart's notes print the exact commands.

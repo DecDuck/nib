@@ -1,8 +1,8 @@
 nib is at {{ include "nib.publicUrl" . }}
-{{- if not .Values.ingress.enabled }}
-The ingress is disabled: route /api to the {{ include "nib.fullname" . }}-server service and / to {{ include "nib.fullname" . }}-web yourself.
-{{- else if and .Values.ingress.tls.enabled (not .Values.ingress.tls.certManager.issuer) }}
-No cert-manager issuer is set: put the certificate for {{ .Values.ingress.host }} in the Secret {{ include "nib.ingressTlsSecret" . }}.
+{{- if not .Values.route.enabled }}
+The HTTPRoute is disabled: route /api to the {{ include "nib.fullname" . }}-server service and / to {{ include "nib.fullname" . }}-web yourself.
+{{- else }}
+Routed by the HTTPRoute {{ include "nib.fullname" . }} on {{ range $i, $p := .Values.route.parentRefs }}{{ if $i }}, {{ end }}{{ $p.namespace | default $.Release.Namespace }}/{{ $p.name }}{{ end }}: the Gateway's listener for {{ .Values.route.host }} does TLS.
 {{- end }}
 {{- if .Values.postgres.enabled }}
 

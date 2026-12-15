@@ -1,6 +1,5 @@
 # Where people reach nib: the tablet shows <publicUrl>/link next to its sign-in
-# code, and setup commands point here. Empty: https://<ingress.host>
-# (http:// with ingress.tls.enabled false).
+# code, and setup commands point here. Empty: https://<route.host>.
 publicUrl: ""
 
 imagePullSecrets: []
@@ -148,7 +147,7 @@ postgres:
   # Encrypt and authenticate the connection from nib-server: Postgres takes
   # only TLS connections over the network, and nib-server checks its
   # certificate. The chart makes its own CA for it with cert-manager (which
-  # must be installed), separate from the ingress certificate.
+  # must be installed), separate from the Gateway's certificate.
   tls:
     enabled: true
     # How long the server certificate lasts; cert-manager renews it before.
@@ -163,25 +162,23 @@ postgres:
   tolerations: []
   affinity: {}
 
-# One host: /api goes to nib-server, everything else to the web UI.
-ingress:
+# One host: /api goes to nib-server, everything else to the web UI, as an
+# HTTPRoute on a Gateway of yours (Gateway API). The Gateway's listener does
+# TLS: the chart makes no certificate for it.
+route:
   enabled: true
-  className: ""
-  # For ingress-nginx (other controllers ignore them; set their own here):
-  # synced files are uploaded whole (nib-server takes up to 256 MiB), and each
-  # tablet keeps a WebSocket open at /api/live, pinged every 30 s.
-  annotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "260m"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
   host: nib.example.com
-  tls:
-    enabled: true
-    # The Secret with the certificate. Empty: <release>-nib-tls.
-    secretName: ""
-    # cert-manager issues it when an issuer is named here; without one, put
-    # the certificate in the Secret yourself.
-    certManager:
-      issuer: ""
-      # ClusterIssuer or Issuer (an Issuer in the release's namespace).
-      issuerKind: ClusterIssuer
+  # The Gateway (and listener) to attach to. One in another namespace must
+  # allow routes from the release's (its listener's allowedRoutes).
+  parentRefs:
+    - name: gateway
+      namespace: gateway
+      # sectionName: https
+  annotations: {}
+  # The /api rule's timeouts (HTTPRoute timeouts: request, backendRequest).
+  # Synced files go up whole (up to 256 MiB) and each tablet keeps a WebSocket
+  # open at /api/live: if your Gateway's default request timeout cuts those
+  # off, set { request: "0s" } (no timeout) here, where it supports timeouts.
+  # Body size limits aren't in the Gateway API: set your implementation's own
+  # (nib-server takes up to 256 MiB).
+  apiTimeouts: {}
