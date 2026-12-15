@@ -56,6 +56,41 @@ app.kubernetes.io/component: {{ .component }}
 {{- ternary .Values.postgres.existingSecretKey "password" (not (empty .Values.postgres.existingSecret)) -}}
 {{- end -}}
 
+{{/* The Secret the chart keeps for server.outline, server.myscript and server.admin. */}}
+{{- define "nib.serverSecret" -}}
+{{- printf "%s-server" (include "nib.fullname" .) -}}
+{{- end -}}
+
+{{/* The database connection, for nib-server and its bootstrap admin. */}}
+{{- define "nib.databaseEnv" -}}
+{{- if .Values.postgres.enabled -}}
+# The chart's Postgres. The rest of the connection comes from the
+# standard PG* variables, so the password needs no URL escaping.
+- name: DATABASE_URL
+  value: "postgres://{{ include "nib.postgres" . }}:5432/{{ .Values.postgres.database }}"
+- name: PGUSER
+  value: {{ .Values.postgres.username | quote }}
+- name: PGPASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "nib.postgresSecret" . }}
+      key: {{ include "nib.postgresSecretKey" . }}
+{{- if .Values.postgres.tls.enabled }}
+# TLS, and only to the Postgres whose certificate the release's CA signed.
+- name: PGSSLMODE
+  value: verify-full
+- name: PGSSLROOTCERT
+  value: /etc/nib/postgres-ca/ca.crt
+{{- end }}
+{{- else -}}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "nib.databaseSecret" . }}
+      key: {{ .Values.server.database.existingSecretKey }}
+{{- end -}}
+{{- end -}}
+
 {{/* Both app containers run unprivileged, with nothing to write to. */}}
 {{- define "nib.securityContext" -}}
 allowPrivilegeEscalation: false

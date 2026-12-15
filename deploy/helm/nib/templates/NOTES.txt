@@ -11,10 +11,14 @@ Postgres runs in the release ({{ include "nib.postgres" . }}, {{ .Values.postgre
 when the release is uninstalled; delete them yourself to start over.
 {{- end }}
 
-Make the first admin (the password is read from stdin):
+{{ if .Values.server.admin.email -}}
+The first admin is {{ .Values.server.admin.email }}, made when the server starts if it has no account.
+{{- else -}}
+Make the first admin (the password is read from stdin), or set server.admin:
 
   kubectl exec -i -n {{ .Release.Namespace }} deploy/{{ include "nib.fullname" . }}-server -- \
     nib-server add-user you@example.com "Your Name" --admin
+{{- end }}
 
 Give someone a new password (it ends their web sign-ins, not their tablets'):
 

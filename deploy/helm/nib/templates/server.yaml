@@ -4,6 +4,20 @@
 {{- $bundle := .Values.server.tabletBundle.image -}}
 {{- $ai := .Values.server.ai -}}
 {{- $aiKeys := $ai.existingSecret | default (and $ai.apiKeys (printf "%s-ai-keys" (include "nib.fullname" .))) -}}
+{{- $own := include "nib.serverSecret" . -}}
+{{- $outline := .Values.server.outline -}}
+{{- $myscript := .Values.server.myscript -}}
+{{- $admin := .Values.server.admin -}}
+{{- if and $outline.url (not (or $outline.apiKey $outline.existingSecret)) }}
+{{- fail "server.outline.url is set: set server.outline.apiKey or server.outline.existingSecret too" }}
+{{- end }}
+{{- if and (not $myscript.existingSecret) (ne (empty $myscript.applicationKey) (empty $myscript.hmacKey)) }}
+{{- fail "server.myscript: set both applicationKey and hmacKey (or existingSecret)" }}
+{{- end }}
+{{- $myscriptOn := or $myscript.existingSecret $myscript.applicationKey -}}
+{{- if and $admin.email (not (and $admin.name (or $admin.password $admin.existingSecret))) }}
+{{- fail "server.admin.email is set: set server.admin.name, and server.admin.password or server.admin.existingSecret" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,6 +38,7 @@ spec:
         # Restart when the database settings change.
         checksum/database: {{ list .Values.server.database .Values.postgres | toJson | sha256sum }}
         checksum/ai: {{ $ai | toJson | sha256sum }}
+        checksum/secrets: {{ list $outline $myscript $admin | toJson | sha256sum }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -33,8 +48,32 @@ spec:
         # distroless's nonroot user.
         runAsUser: 65532
         runAsGroup: 65532
-      {{- if $bundle.repository }}
+      {{- if or $bundle.repository $admin.email }}
       initContainers:
+      {{- end }}
+      {{- if $admin.email }}
+        # The first admin, made at every start unless the email has an account.
+        - name: admin
+          image: {{ include "nib.image" (dict "ctx" $ "image" .Values.server.image) }}
+          imagePullPolicy: {{ .Values.server.image.pullPolicy }}
+          args: [add-user, {{ $admin.email | quote }}, {{ $admin.name | quote }}, --admin, --if-missing]
+          securityContext:
+            {{- include "nib.securityContext" . | nindent 12 }}
+          env:
+            {{- include "nib.databaseEnv" . | nindent 12 }}
+            - name: NIB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $admin.existingSecret | default $own }}
+                  key: {{ ternary $admin.existingSecretKey "NIB_PASSWORD" (not (empty $admin.existingSecret)) }}
+          {{- if $pgTls }}
+          volumeMounts:
+            - name: postgres-ca
+              mountPath: /etc/nib/postgres-ca
+              readOnly: true
+          {{- end }}
+      {{- end }}
+      {{- if $bundle.repository }}
         # The tablet bundle comes in its own image; copy it where nib-server reads it.
         - name: tablet-bundle
           image: {{ include "nib.image" (dict "ctx" $ "image" $bundle) }}
@@ -57,32 +96,7 @@ spec:
               value: "0.0.0.0:3000"
             - name: PUBLIC_URL
               value: {{ include "nib.publicUrl" . | quote }}
-            {{- if .Values.postgres.enabled }}
-            # The chart's Postgres. The rest of the connection comes from the
-            # standard PG* variables, so the password needs no URL escaping.
-            - name: DATABASE_URL
-              value: "postgres://{{ $pg }}:5432/{{ .Values.postgres.database }}"
-            - name: PGUSER
-              value: {{ .Values.postgres.username | quote }}
-            - name: PGPASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "nib.postgresSecret" . }}
-                  key: {{ include "nib.postgresSecretKey" . }}
-            {{- if $pgTls }}
-            # TLS, and only to the Postgres whose certificate the release's CA signed.
-            - name: PGSSLMODE
-              value: verify-full
-            - name: PGSSLROOTCERT
-              value: /etc/nib/postgres-ca/ca.crt
-            {{- end }}
-            {{- else }}
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "nib.databaseSecret" . }}
-                  key: {{ .Values.server.database.existingSecretKey }}
-            {{- end }}
+            {{- include "nib.databaseEnv" . | nindent 12 }}
             {{- if $bundle.repository }}
             - name: NIB_TABLET_BUNDLE
               value: /var/lib/nib/nib-tablet-bundle.tar.gz
@@ -90,6 +104,32 @@ spec:
             {{- if $ai.config }}
             - name: NIB_AI_CONFIG
               value: /etc/nib/ai/ai.json
+            {{- end }}
+            {{- if .Values.server.devUpdates }}
+            - name: NIB_DEV_UPDATES
+              value: "1"
+            {{- end }}
+            {{- if $outline.url }}
+            - name: OUTLINE_URL
+              value: {{ $outline.url | quote }}
+            - name: OUTLINE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $outline.existingSecret | default $own }}
+                  key: {{ ternary $outline.existingSecretKey "OUTLINE_API_KEY" (not (empty $outline.existingSecret)) }}
+            {{- end }}
+            {{- if $myscriptOn }}
+            {{- range list "MYSCRIPT_APPLICATION_KEY" "MYSCRIPT_HMAC_KEY" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $myscript.existingSecret | default $own }}
+                  key: {{ . }}
+            {{- end }}
+            {{- with $myscript.lang }}
+            - name: MYSCRIPT_LANG
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- with .Values.server.env }}
             {{- toYaml . | nindent 12 }}

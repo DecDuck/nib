@@ -1,4 +1,4 @@
-//! `nib-server`: serve the API (the default), or `nib-server add-user`.
+//! `nib-server`: serve the API (the default), or manage users (`add-user`, `set-password`).
 //!
 //! Configuration is from the environment (or a `.env` file in the working
 //! directory): `DATABASE_URL`, `BIND_ADDR`, `PUBLIC_URL`, `NIB_TABLET_BUNDLE`,
@@ -10,6 +10,7 @@
 use std::io::BufRead;
 use std::net::SocketAddr;
 
+use nib_server::error::ApiError;
 use nib_server::models::Role;
 use nib_server::state::AppState;
 use nib_server::{MIGRATOR, router, users};
@@ -18,7 +19,9 @@ use tokio::net::TcpListener;
 
 const USAGE: &str = "usage:
   nib-server                                   serve the API
-  nib-server add-user <email> <name> [--admin] add a user
+  nib-server add-user <email> <name> [--admin] [--if-missing]
+                                               add a user (--if-missing: no error if
+                                               the email already has an account)
   nib-server set-password <email>              give a user a new password, ending their
                                                password sign-ins (not their devices)
 The password is read from NIB_PASSWORD or the first line of stdin.";
@@ -135,12 +138,17 @@ async fn set_password(args: &[String]) -> Result<(), String> {
 
 async fn add_user(args: &[String]) -> Result<(), String> {
     let admin = args.iter().any(|a| a == "--admin");
-    let rest: Vec<&String> = args.iter().filter(|a| *a != "--admin").collect();
+    // The Helm chart's bootstrap admin runs this at every start.
+    let if_missing = args.iter().any(|a| a == "--if-missing");
+    let rest: Vec<&String> = args.iter().filter(|a| *a != "--admin" && *a != "--if-missing").collect();
     let [email, name] = rest[..] else { return Err(USAGE.to_string()) };
     let password = read_password()?;
     let role = if admin { Role::Admin } else { Role::User };
-    let user = users::create(&connect().await?, email, name, &password, role).await.map_err(|e| format!("{e:?}"))?;
-    eprintln!("added {} ({:?})", user.email, user.role);
+    match users::create(&connect().await?, email, name, &password, role).await {
+        Ok(user) => eprintln!("added {} ({:?})", user.email, user.role),
+        Err(ApiError::Conflict(msg)) if if_missing => eprintln!("{msg}: left as it is"),
+        Err(e) => return Err(format!("{e:?}")),
+    }
     Ok(())
 }
 

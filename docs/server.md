@@ -193,8 +193,8 @@ up in it. The tablet never sees Outline's address or key.
 
 - **Set up** with `OUTLINE_URL` (the wiki's address; `https://` is assumed, a trailing `/api` is fine) and
   `OUTLINE_API_KEY` (from Outline's Settings > API; a read-only key is enough). Without them the endpoints answer
-  409 and the Ask brush has no lookup. In the chart: put both in `server.env`, or the key in `server.ai.apiKeys`
-  (every key there becomes an environment variable). One wiki for the server, read with that key, whoever asks.
+  409 and the Ask brush has no lookup. In the chart: `server.outline.url` and `server.outline.apiKey` (or
+  `server.outline.existingSecret`). One wiki for the server, read with that key, whoever asks.
 - **Endpoints** (in the spec, tag `outline`): `GET /api/outline/collections`, `GET /api/outline/collections/{id}`
   (its documents in order, each with its depth), `GET /api/outline/search?query=` and `GET
   /api/outline/documents/{id}` (an id or Outline's short url id). A document comes as blocks of plain text (`h1`,
@@ -421,6 +421,13 @@ helm install nib deploy/helm/nib \
   it into an image and name it in `server.tabletBundle.image`; an init container copies it where nib-server reads it:
   `scripts/tablet/build.sh`, then `docker build -f deploy/tablet-bundle/Dockerfile -t <registry>/nib-tablet-bundle:<tag>
   target`.
+- **First admin** (optional): `server.admin.email`, `name` and `password` (or `existingSecret`, the password under
+  `existingSecretKey`). An init container runs `nib-server add-user --admin --if-missing` at every start, so it makes
+  the admin once and leaves the account alone afterwards: changing the password there changes nothing. Without it,
+  make the admin with `kubectl exec` as the chart's notes say.
+- **Other settings**: `server.outline` (above), `server.myscript` (handwriting, `applicationKey`/`hmacKey` or an
+  `existingSecret` with `MYSCRIPT_APPLICATION_KEY` and `MYSCRIPT_HMAC_KEY`, and `lang`) and `server.devUpdates`
+  (`NIB_DEV_UPDATES`). The keys given as values go in one Secret the chart keeps, `<release>-nib-server`.
 - **Ask** (optional): `server.ai.config` is the AI configuration above, as YAML; the chart mounts it as JSON and sets
   `NIB_AI_CONFIG`. The API keys go in `server.ai.apiKeys` (a Secret the chart keeps, e.g. `ANTHROPIC_API_KEY`) or a
   Secret of yours, `server.ai.existingSecret`; either way each key becomes an environment variable for

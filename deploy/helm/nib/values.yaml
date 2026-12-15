@@ -58,6 +58,43 @@ server:
     existingSecret: ""
     # ... or kept in a Secret by the chart, e.g. { ANTHROPIC_API_KEY: sk-ant-... }.
     apiKeys: {}
+  # An Outline wiki the Ask brush can look things up in (OUTLINE_URL,
+  # OUTLINE_API_KEY; see docs/server.md). Empty url: no lookups.
+  outline:
+    # The wiki's address, e.g. https://wiki.example.com.
+    url: ""
+    # Its API key (Outline's Settings > API; read-only is enough), kept in a
+    # Secret by the chart ...
+    apiKey: ""
+    # ... or in a Secret of yours, under existingSecretKey.
+    existingSecret: ""
+    existingSecretKey: OUTLINE_API_KEY
+  # MyScript's handwriting recognition (MYSCRIPT_*; see docs/server.md). Without
+  # keys, a language model reads handwriting instead.
+  myscript:
+    # From developer.myscript.com, kept in a Secret by the chart ...
+    applicationKey: ""
+    hmacKey: ""
+    # ... or a Secret of yours with MYSCRIPT_APPLICATION_KEY and MYSCRIPT_HMAC_KEY.
+    existingSecret: ""
+    # Empty: en_US.
+    lang: ""
+  # The first admin, made when the server starts if the email has no account
+  # (nib-server add-user --if-missing, NIB_PASSWORD). It is never changed
+  # afterwards: changing the password here doesn't change it. Empty email: make
+  # one with `nib-server add-user` (see the chart's notes).
+  admin:
+    email: ""
+    name: ""
+    # At least 8 characters, kept in a Secret by the chart ...
+    password: ""
+    # ... or in a Secret of yours, under existingSecretKey.
+    existingSecret: ""
+    existingSecretKey: password
+  # Let admins publish tablet builds to the running server (NIB_DEV_UPDATES,
+  # scripts/tablet/publish.sh). For development: in production, ship a build
+  # by changing server.tabletBundle.image.
+  devUpdates: false
   # Extra environment variables, e.g. [{ name: RUST_LOG, value: debug }].
   env: []
   resources:
