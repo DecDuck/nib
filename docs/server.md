@@ -385,7 +385,8 @@ for TLS to Postgres.
 ```sh
 helm install nib deploy/helm/nib \
   --set route.host=nib.example.com \
-  --set 'route.parentRefs[0].name=<your Gateway>' --set 'route.parentRefs[0].namespace=<its namespace>'
+  --set route.gateway.name=<your Gateway> --set route.gateway.namespace=<its namespace> \
+  --set route.tls.clusterIssuer=<your ClusterIssuer>
 ```
 
 - **Images**: `.github/workflows/images.yml` builds both and pushes them to `ghcr.io/decduck/nib-server` and
@@ -399,13 +400,18 @@ helm install nib deploy/helm/nib \
   and `web.image.repository`. nib-server's image is distroless (no shell), runs as `nonroot` and checks its queries against
   `.sqlx/`, so the build needs no database. The web image is the self-contained Nuxt build on `node:24-slim`, run as
   `node`. Both run with a read-only root filesystem and no capabilities.
-- **Routing**: one HTTPRoute for one host (`route.host`), attached to your Gateway (`route.parentRefs`; one in another
-  namespace must allow routes from the release's in its listener's `allowedRoutes`). `/api` goes to nib-server
-  unchanged, everything else to the web UI. The web UI's server-side rendering calls nib-server through its Service
-  (`NUXT_API_URL`), not through the Gateway. The chart refuses to render if the Gateway API isn't there;
-  `route.enabled: false` to route it yourself.
-- **Certificate**: the Gateway's listener does TLS for `route.host` (with cert-manager, annotate the Gateway); the
-  chart makes no certificate for it.
+- **Routing**: one HTTPRoute for one host (`route.host`) on a shared Gateway (`route.gateway.name`, `namespace`):
+  `/api` goes to nib-server unchanged, everything else to the web UI, and a second route on the Gateway's `http`
+  listener (`route.gateway.httpListener`; empty for none) redirects to https. The web UI's server-side rendering
+  calls nib-server through its Service (`NUXT_API_URL`), not through the Gateway. The chart refuses to render if the
+  Gateway API isn't there; `route.enabled: false` to route it yourself.
+- **The Gateway's listener**: the Gateway needs an HTTPS listener for `route.host`, named
+  `https-<host with dots as dashes>` (or `route.gateway.httpsListener`), whose `certificateRefs` name the release's
+  certificate Secret (`route.tls.secretName`, default `<release>-nib-tls`, in the release's namespace) and whose
+  `allowedRoutes` let the release's namespace in. The chart doesn't make it: the Gateway's own chart does.
+- **Certificate**: cert-manager issues it from `route.tls.clusterIssuer` (a Certificate in the release's namespace);
+  empty, put it in the Secret yourself. With the Gateway in another namespace, a ReferenceGrant lets it read the
+  Secret.
 - **Postgres** (`postgres.enabled`, the default): one `postgres:18` StatefulSet with a volume
   (`postgres.persistence`). The password is made up on first install and kept in a Secret (or `postgres.password`,
   or `postgres.existingSecret`); the Secret and the volume stay when the release is uninstalled. nib-server gets the

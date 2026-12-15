@@ -34,6 +34,11 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/* The certificate for route.host, which the Gateway's listener reads. */}}
+{{- define "nib.tlsSecret" -}}
+{{- .Values.route.tls.secretName | default (printf "%s-tls" (include "nib.fullname" .)) -}}
+{{- end -}}
+
 {{/* Your own Postgres: the Secret with DATABASE_URL. */}}
 {{- define "nib.databaseSecret" -}}
 {{- .Values.server.database.existingSecret | default (printf "%s-database" (include "nib.fullname" .)) -}}

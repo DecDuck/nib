@@ -1,25 +1,37 @@
+{{- /* nib on a shared Gateway (route.gateway): the HTTPS route, the HTTP redirect, the
+certificate and the ReferenceGrant that lets the Gateway read it. The Gateway needs an HTTPS
+listener for route.host (default name https-<host with dots as dashes>) whose certificateRefs
+name the Secret here, plus an HTTP listener open to this namespace. */}}
 {{- if .Values.route.enabled }}
 {{- if not (.Capabilities.APIVersions.Has "gateway.networking.k8s.io/v1") }}
 {{- fail "route.enabled needs the Gateway API (gateway.networking.k8s.io/v1) in the cluster; install it or set route.enabled=false" }}
 {{- end }}
-{{- if not .Values.route.parentRefs }}
-{{- fail "route.parentRefs is empty: name the Gateway nib attaches to" }}
+{{- $r := .Values.route -}}
+{{- $gw := $r.gateway -}}
+{{- if not $gw.name }}
+{{- fail "route.gateway.name is empty: name the Gateway nib attaches to" }}
 {{- end }}
+{{- $https := $gw.httpsListener | default (printf "https-%s" ($r.host | replace "." "-")) -}}
+{{- $secret := include "nib.tlsSecret" . -}}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
   name: {{ include "nib.fullname" . }}
   labels:
     {{- include "nib.labels" . | nindent 4 }}
-  {{- with .Values.route.annotations }}
+  {{- with $r.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
   parentRefs:
-    {{- toYaml .Values.route.parentRefs | nindent 4 }}
+    - name: {{ $gw.name }}
+      {{- with $gw.namespace }}
+      namespace: {{ . }}
+      {{- end }}
+      sectionName: {{ $https }}
   hostnames:
-    - {{ .Values.route.host | quote }}
+    - {{ $r.host | quote }}
   rules:
     # nib-server serves everything under /api, so no rewriting is needed.
     - matches:
@@ -29,7 +41,7 @@ spec:
       backendRefs:
         - name: {{ include "nib.fullname" . }}-server
           port: 3000
-      {{- with .Values.route.apiTimeouts }}
+      {{- with $r.apiTimeouts }}
       timeouts:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -40,4 +52,64 @@ spec:
       backendRefs:
         - name: {{ include "nib.fullname" . }}-web
           port: 3000
+{{- if $gw.httpListener }}
+---
+# http:// to https://.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "nib.fullname" . }}-redirect
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ $gw.name }}
+      {{- with $gw.namespace }}
+      namespace: {{ . }}
+      {{- end }}
+      sectionName: {{ $gw.httpListener }}
+  hostnames:
+    - {{ $r.host | quote }}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+{{- end }}
+{{- if and $gw.namespace (ne $gw.namespace .Release.Namespace) }}
+---
+# The Gateway's listener reads the certificate from this namespace.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: {{ include "nib.fullname" . }}-gateway-tls
+  labels:
+    {{- include "nib.labels" . | nindent 4 }}
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      namespace: {{ $gw.namespace }}
+  to:
+    - group: ""
+      kind: Secret
+      name: {{ $secret }}
+{{- end }}
+{{- with $r.tls.clusterIssuer }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $secret }}
+  labels:
+    {{- include "nib.labels" $ | nindent 4 }}
+spec:
+  secretName: {{ $secret }}
+  dnsNames:
+    - {{ $r.host | quote }}
+  issuerRef:
+    kind: ClusterIssuer
+    name: {{ . }}
+{{- end }}
 {{- end }}

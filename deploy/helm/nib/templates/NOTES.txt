@@ -2,7 +2,10 @@ nib is at {{ include "nib.publicUrl" . }}
 {{- if not .Values.route.enabled }}
 The HTTPRoute is disabled: route /api to the {{ include "nib.fullname" . }}-server service and / to {{ include "nib.fullname" . }}-web yourself.
 {{- else }}
-Routed by the HTTPRoute {{ include "nib.fullname" . }} on {{ range $i, $p := .Values.route.parentRefs }}{{ if $i }}, {{ end }}{{ $p.namespace | default $.Release.Namespace }}/{{ $p.name }}{{ end }}: the Gateway's listener for {{ .Values.route.host }} does TLS.
+{{- $gw := .Values.route.gateway }}
+Routed by the HTTPRoute {{ include "nib.fullname" . }} on the Gateway {{ $gw.namespace | default .Release.Namespace }}/{{ $gw.name }}, listener {{ $gw.httpsListener | default (printf "https-%s" (.Values.route.host | replace "." "-")) }}.
+That listener must exist, for {{ .Values.route.host }}, with its certificate from the Secret {{ .Release.Namespace }}/{{ include "nib.tlsSecret" . }}
+{{- if not .Values.route.tls.clusterIssuer }} (no clusterIssuer is set: put the certificate there yourself){{ end }}.
 {{- end }}
 {{- if .Values.postgres.enabled }}
 

@@ -163,22 +163,32 @@ postgres:
   affinity: {}
 
 # One host: /api goes to nib-server, everything else to the web UI, as an
-# HTTPRoute on a Gateway of yours (Gateway API). The Gateway's listener does
-# TLS: the chart makes no certificate for it.
+# HTTPRoute on a shared Gateway (Gateway API), with an http -> https redirect
+# and the certificate for the host.
 route:
   enabled: true
   host: nib.example.com
-  # The Gateway (and listener) to attach to. One in another namespace must
-  # allow routes from the release's (its listener's allowedRoutes).
-  parentRefs:
-    - name: gateway
-      namespace: gateway
-      # sectionName: https
+  # The Gateway to attach to. It needs an HTTPS listener for host whose
+  # certificateRefs name tls.secretName in the release's namespace, and that
+  # allows routes from it; and an HTTP listener that does too.
+  gateway:
+    name: public
+    # Empty: the release's namespace. Another one gets a ReferenceGrant to read
+    # the certificate here.
+    namespace: routes
+    # Empty: https-<host with dots as dashes>.
+    httpsListener: ""
+    # Redirects http:// to https://. Empty: no redirect.
+    httpListener: http
+  tls:
+    # cert-manager issues the certificate from this ClusterIssuer. Empty: put
+    # it in the Secret yourself.
+    clusterIssuer: letsencrypt-prod
+    # The Secret with it. Empty: <release>-nib-tls.
+    secretName: ""
   annotations: {}
   # The /api rule's timeouts (HTTPRoute timeouts: request, backendRequest).
   # Synced files go up whole (up to 256 MiB) and each tablet keeps a WebSocket
-  # open at /api/live: if your Gateway's default request timeout cuts those
-  # off, set { request: "0s" } (no timeout) here, where it supports timeouts.
-  # Body size limits aren't in the Gateway API: set your implementation's own
-  # (nib-server takes up to 256 MiB).
+  # open at /api/live: if the Gateway's request timeout cuts those off, set
+  # { request: "0s" } (no timeout). Envoy streams bodies, so no size limit.
   apiTimeouts: {}
