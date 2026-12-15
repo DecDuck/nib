@@ -173,17 +173,9 @@ fn start(ui: &AppWindow, library: &Rc<LibraryUi>) -> Box<dyn App> {
     let requests: Rc<RefCell<Requests>> = Rc::default();
     let q = requests.clone();
     g.on_layer_op(move |op, i| {
-        let op = match op.as_str() {
-            "add" => LayerOp::Add,
-            "delete" => LayerOp::Delete,
-            "up" => LayerOp::Move(1),
-            "down" => LayerOp::Move(-1),
-            "pick" => LayerOp::Pick(i.max(0) as usize),
-            "toggle" => LayerOp::ToggleVisible(i.max(0) as usize),
-            "all" => LayerOp::ShowAll(i != 0),
-            _ => return,
-        };
-        q.borrow_mut().layers.push(op);
+        if let Some(op) = crate::apps::layer_op(&op, i) {
+            q.borrow_mut().layers.push(op);
+        }
     });
     let q = requests.clone();
     g.on_turn(move |d| q.borrow_mut().reader.push(ReaderOp::Turn(d)));

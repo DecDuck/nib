@@ -16,10 +16,11 @@
 
 use std::rc::Rc;
 
-use crate::app::{AppWindow, UiHost};
+use crate::app::{AppWindow, LayerRow, UiHost};
 use crate::calls::Cloud;
 use crate::display::InputEvent;
-use crate::drawing::{Drawing, Update};
+use crate::drawing::{Drawing, LayerOp, Update};
+use crate::ink::Layer;
 use crate::geom::DirtyRect;
 use crate::library_ui::LibraryUi;
 use crate::pixel::Bgrx;
@@ -173,6 +174,35 @@ impl<'a> AppCx<'a> {
         let (a, c) = self.flash.unwrap_or_default();
         *self.flash = Some((a.union(area), c.union(covers)));
     }
+}
+
+/// The layer flyout's rows (`ui/apps/layers.slint`), top layer first.
+pub fn layer_rows(layers: &[Layer]) -> slint::ModelRc<LayerRow> {
+    let mut number = 0;
+    let mut rows: Vec<LayerRow> = layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            number += i32::from(!l.ask);
+            LayerRow { index: i as i32, visible: l.visible, ask: l.ask, number }
+        })
+        .collect();
+    rows.reverse();
+    Rc::new(slint::VecModel::from(rows)).into()
+}
+
+/// The layer flyout's `layer-op(op, index)` as an op on the ink's layers.
+pub fn layer_op(op: &str, i: i32) -> Option<LayerOp> {
+    Some(match op {
+        "add" => LayerOp::Add,
+        "delete" => LayerOp::Delete,
+        "up" => LayerOp::Move(1),
+        "down" => LayerOp::Move(-1),
+        "pick" => LayerOp::Pick(i.max(0) as usize),
+        "toggle" => LayerOp::ToggleVisible(i.max(0) as usize),
+        "all" => LayerOp::ShowAll(i != 0),
+        _ => return None,
+    })
 }
 
 /// A running app. Calls come from the event loop; all have do-nothing

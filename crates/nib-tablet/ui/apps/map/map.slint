@@ -7,12 +7,15 @@
 // the current one: the cell shows it; the last brush is the pen, for rivers,
 // roads and names), its size (a dot; a tap takes the next), the eraser,
 // which undoes what the brush does (Land's is Sea, a symbol's is Clear, the
-// pen's erases ink), inverted while on (nothing else shows it), Move (a finger drags the map while it is on, inverted),
+// pen's erases ink), inverted while on (nothing else shows it), the layer
+// (its number; its flyout is the notebook's: each layer holds symbols and
+// ink, the land is under them all), Move (a finger drags the map while it is on, inverted),
 // the zoom (the cell shows the level; its flyout doesn't mark it), and Home.
 
 import { Theme, Compact } from "../../theme.slint";
 import { Icon } from "../../icons.slint";
 import { Card } from "../../widgets.slint";
+import { LayerRow, LayerBadge, LayerList } from "../layers.slint";
 
 export struct BrushRow { name: string, image: image, }
 
@@ -31,7 +34,13 @@ export global MapUi {
     in-out property <int> zoom: 2;
     /// The zoom levels as the strip shows them.
     in property <[string]> zooms: ["25%", "50%", "100%", "200%"];
-    /// The open flyout: "" | "brush" | "zoom".
+    /// The layers, top first, and the current one (`apps::layer_rows`).
+    in property <[LayerRow]> layers: [{ index: 0, visible: true, number: 1 }];
+    in property <int> current-layer;
+    in property <bool> all-layers-visible: true;
+    /// add | delete | up | down | pick | toggle | all (`apps::layer_op`).
+    callback layer-op(string, int);
+    /// The open flyout: "" | "brush" | "layers" | "zoom".
     in-out property <string> menu;
     /// The map, top to bottom, each `band` panel pixels high but the last.
     in property <[image]> bands;
@@ -86,14 +95,20 @@ export component MapApp inherits Rectangle {
 
     property <length> strip-x: root.width - Strip.cell - Strip.margin;
     property <length> strip-y: Strip.margin;
-    property <length> strip-h: 6 * Strip.cell;
+    property <length> strip-h: 7 * Strip.cell;
     property <bool> zooming: MapUi.menu == "zoom";
-    property <length> fly-w: root.zooming ? 120px : 230px;
-    property <length> fly-h: 2 * Strip.pad + (root.zooming ? MapUi.zooms.length : MapUi.brushes.length) * Strip.row;
+    property <bool> layering: MapUi.menu == "layers";
+    // The brushes in two columns, down the first, then the second.
+    property <int> brush-rows: (MapUi.brushes.length + 1) / 2;
+    property <length> brush-w: 216px;
+    property <length> fly-w: root.zooming ? 120px : root.layering ? 5 * Compact.control + 6 * Strip.pad : 2 * root.brush-w + 2 * Strip.pad;
+    property <length> fly-h: root.layering ? 3 * Strip.pad + MapUi.layers.length * Strip.row + 1px + Compact.control
+        : 2 * Strip.pad + (root.zooming ? MapUi.zooms.length : root.brush-rows) * Strip.row;
     // The flyout's right border sits on the strip's left border, its top
     // level with the cell it hangs from.
     property <length> fly-x: root.strip-x - root.fly-w + Theme.stroke;
-    property <length> fly-y: root.strip-y + (root.zooming ? 4 * Strip.cell : 0);
+    property <length> fly-y: root.strip-y + (root.zooming ? 5 : root.layering ? 3 : 0) * Strip.cell;
+    property <LayerRow> current-row: MapUi.layers[MapUi.layers.length - 1 - MapUi.current-layer];
 
     // Where ink and the brush must not go: the strip and the open flyout.
     out property <length> ink-hole-x: root.absolute-position.x + root.strip-x;
@@ -130,9 +145,11 @@ export component MapApp inherits Rectangle {
         // Square where it joins the strip's cell, round elsewhere.
         border-top-right-radius: 0;
         border-bottom-right-radius: 0;
-        VerticalLayout {
-            padding: Strip.pad;
+        Rectangle {
             for t[i] in MapUi.brushes: Rectangle {
+                x: Strip.pad + floor(i / root.brush-rows) * root.brush-w;
+                y: Strip.pad + mod(i, root.brush-rows) * Strip.row;
+                width: root.brush-w;
                 height: Strip.row;
                 HorizontalLayout {
                     padding-left: 8px;
@@ -151,6 +168,24 @@ export component MapApp inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    if root.layering: Card {
+        x: root.fly-x;
+        y: root.fly-y;
+        width: root.fly-w;
+        height: root.fly-h;
+        border-top-right-radius: 0;
+        border-bottom-right-radius: 0;
+        LayerList {
+            layers: MapUi.layers;
+            current-layer: MapUi.current-layer;
+            all-layers-visible: MapUi.all-layers-visible;
+            row-height: Strip.row;
+            pad: Strip.pad;
+            layer-op(op, i) => { MapUi.layer-op(op, i); }
+            picked => { MapUi.menu = ""; }
         }
     }
 
@@ -181,6 +216,8 @@ export component MapApp inherits Rectangle {
         y: root.strip-y;
         width: Strip.cell;
         height: root.strip-h;
+        // Square where an end cell joins its open flyout (the brush's, on top).
+        border-top-left-radius: MapUi.menu == "brush" ? 0 : self.radius;
         VerticalLayout {
             Cell {
                 joined: MapUi.menu == "brush";
@@ -202,6 +239,11 @@ export component MapApp inherits Rectangle {
                     MapUi.menu = "";
                     MapUi.erasing = !MapUi.erasing;
                 }
+            }
+            Cell {
+                joined: root.layering;
+                LayerBadge { number: root.current-row.number; }
+                clicked => { MapUi.menu = root.layering ? "" : "layers"; }
             }
             Cell {
                 active: MapUi.move-tool;

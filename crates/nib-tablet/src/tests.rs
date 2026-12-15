@@ -284,6 +284,8 @@ fn ui_frames_and_pen_ink() {
     let idle = run(d, &window, &host, vec![vec![]]);
     assert!(host.ui.get_sleeping(), "idle for 16 minutes: asleep");
     assert!(idle.iter().any(|&(r, f)| f == Refresh::Full && r.w == PANEL.0), "the sleep screen went out");
+    let ink_at = d.pixels[cy as usize * PANEL.0 as usize + cx as usize + 100];
+    assert_ne!(ink_at, ink_color(&host.ui), "the sleep screen covers the ink");
     assert_eq!(host.services.borrow().frontlight.percent().unwrap(), 0);
     run(d, &window, &host, vec![tap()]);
     assert!(!host.ui.get_sleeping() && host.services.borrow().frontlight.percent().unwrap() == 40, "power wakes it");
@@ -524,13 +526,43 @@ fn ui_frames_and_pen_ink() {
     assert!(map_ui.get_erasing());
     run(d, &window, &host, stroke((420.0, 900.0), (420.0, 1100.0)));
     assert_ne!(saved(), frayed, "smoothed");
+    // Layers: a second one, mountains on it, then hidden. The symbols on it
+    // go from the map (one flash), and come back with it.
+    map_ui.set_brush(brush(Brush::Land));
+    map_ui.set_erasing(false);
+    run(d, &window, &host, stroke((500.0, 1000.0), (900.0, 1000.0)));
+    map_ui.invoke_layer_op("add".into(), 0);
+    run(d, &window, &host, vec![vec![]]);
+    assert_eq!((map_ui.get_layers().row_count(), map_ui.get_current_layer()), (2, 1), "a second layer, current");
+    map_ui.set_brush(brush(Brush::Mountains));
+    run(d, &window, &host, stroke((550.0, 1000.0), (850.0, 1000.0)));
+    let on_two = saved();
+    assert!(!on_two.symbols.is_empty() && on_two.symbols.iter().all(|s| s.layer == 1), "on the second layer");
+    let peaks = black(d, 520, 880, 1000);
+    assert!(peaks > 0, "drawn");
+    map_ui.invoke_layer_op("toggle".into(), 1);
+    let hidden = run(d, &window, &host, vec![vec![], vec![]]);
+    assert!(hidden.iter().any(|u| u.1 == Refresh::Full && u.0.w == PANEL.0), "the map flashes: {hidden:?}");
+    assert_eq!(black(d, 520, 880, 1000), 0, "hidden");
+    assert!(!saved().layers[1].visible, "saved hidden");
+    map_ui.invoke_layer_op("toggle".into(), 1);
+    run(d, &window, &host, vec![vec![], vec![]]);
+    assert_eq!(black(d, 520, 880, 1000), peaks, "shown again");
+    // Deleting it takes its symbols with it.
+    map_ui.invoke_layer_op("delete".into(), 0);
+    run(d, &window, &host, vec![vec![], vec![]]);
+    assert!(saved().symbols.is_empty() && saved().layers.len() == 1, "gone with its layer");
+    // Back to sea, the eraser left on for what follows.
+    map_ui.set_brush(brush(Brush::Land));
+    map_ui.set_erasing(true);
+    run(d, &window, &host, stroke((500.0, 1000.0), (900.0, 1000.0)));
     // The pen, the last brush, inks; its eraser erases ink, not the map.
     run(d, &window, &host, tap_eraser);
     assert!(!map_ui.get_erasing());
     map_ui.set_brush(Brush::ALL.len() as i32);
     run(d, &window, &host, stroke((200.0, 1500.0), (400.0, 1600.0)));
     // Home (the last cell) saves it.
-    let home = (12.0 + 5.0 * 52.0 + 26.0) * s;
+    let home = (12.0 + 6.0 * 52.0 + 26.0) * s;
     run(d, &window, &host, vec![vec![InputEvent::PenDown { x: px, y: home, pressure: 0.5, eraser: false }], vec![InputEvent::PenUp], vec![], vec![]]);
     assert_eq!(host.ui.get_page(), app::Page::Home, "home");
     assert_eq!(saved().strokes.len(), 1, "inked");
@@ -541,7 +573,8 @@ fn ui_frames_and_pen_ink() {
 /// marsh, a few towns and a castle, an island off the coast, and a river
 /// inked down to the sea.
 fn demo_map() -> crate::apps::map::Map {
-    use crate::apps::map::{Brush, Kind, Map, Symbol};
+    use crate::apps::map::{Brush, Map, Symbol};
+    use nib_render::map::Kind;
     use crate::ink::{Pt, StrokeData};
     let mut map = Map::new(42);
     // The continent: discs along a wandering line, and a bay cut out.
@@ -561,15 +594,15 @@ fn demo_map() -> crate::apps::map::Map {
     }
     for i in 0..14 {
         let t = i as f32 / 13.0;
-        map.scatter(Brush::Mountains, 450.0 + 500.0 * t, 500.0 + 520.0 * t, 70.0, 1.0);
+        map.scatter(Brush::Mountains, 450.0 + 500.0 * t, 500.0 + 520.0 * t, 70.0, 1.0, 0);
     }
-    map.scatter(Brush::Forest, 900.0, 1250.0, 160.0, 1.0);
-    map.scatter(Brush::Forest, 600.0, 1450.0, 110.0, 1.0);
-    map.scatter(Brush::Hills, 1000.0, 1000.0, 90.0, 1.0);
-    map.scatter(Brush::Swamp, 1180.0, 1650.0, 90.0, 1.0);
-    map.scatter(Brush::Grass, 650.0, 1100.0, 120.0, 1.0);
+    map.scatter(Brush::Forest, 900.0, 1250.0, 160.0, 1.0, 0);
+    map.scatter(Brush::Forest, 600.0, 1450.0, 110.0, 1.0, 0);
+    map.scatter(Brush::Hills, 1000.0, 1000.0, 90.0, 1.0, 0);
+    map.scatter(Brush::Swamp, 1180.0, 1650.0, 90.0, 1.0, 0);
+    map.scatter(Brush::Grass, 650.0, 1100.0, 120.0, 1.0, 0);
     for (kind, x, y, size) in [(Kind::City, 760.0, 1180.0, 62.0), (Kind::Town, 1100.0, 1450.0, 42.0), (Kind::Castle, 420.0, 900.0, 50.0), (Kind::Tower, 290.0, 1700.0, 44.0), (Kind::Ruins, 1050.0, 520.0, 40.0)] {
-        map.add(Symbol { kind, x, y, size, variant: 1 });
+        map.add(Symbol { kind, x, y, size, variant: 1, layer: 0 });
     }
     let river: Vec<Pt> = (0..80)
         .map(|i| {
@@ -855,6 +888,10 @@ fn screenshots() {
     shot("24b-map-brushes", vec![]);
     app::MapUi::get(ui).set_menu("zoom".into());
     shot("24d-map-zoom", vec![]);
+    app::MapUi::get(ui).invoke_layer_op("add".into(), 0);
+    app::MapUi::get(ui).set_menu("layers".into());
+    shot("24e-map-layers", vec![vec![], vec![]]);
+    app::MapUi::get(ui).invoke_layer_op("delete".into(), 0);
     app::MapUi::get(ui).set_menu("".into());
     ui.set_page(Page::Files);
     shot("24c-map-card", vec![vec![], vec![]]);

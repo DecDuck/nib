@@ -1,0 +1,119 @@
+// Layers, shared by the apps that have them (the notebook, maps): the strip
+// cell's badge and the flyout's list. Their state is the shell's ink layer
+// (`Drawing`'s layers); Rust fills `LayerRow`s (`apps::layer_rows`) and turns
+// `layer-op` back into a `LayerOp` (`apps::layer_op`).
+//
+// The list doesn't mark the current layer: the strip cell it hangs from shows
+// its number (AGENTS.md rule 2).
+import { Theme, Compact } from "../theme.slint";
+import { Icon } from "../icons.slint";
+
+/// A row of the layer flyout (top layer first). `index` counts from the
+/// bottom layer, 0.
+/// `number` counts from the bottom layer, the Ask layer left out.
+export struct LayerRow { index: int, visible: bool, ask: bool, number: int, }
+
+/// The current layer's number in a box.
+export component LayerBadge inherits Rectangle {
+    in property <int> number;
+    /// The Ask layer: its icon, no number.
+    in property <bool> ask;
+    width: 26px;
+    height: 26px;
+    border-radius: Theme.radius-small;
+    border-width: root.ask ? 0 : Theme.stroke;
+    border-color: Theme.ink;
+    if root.ask: Icon { name: "ask"; size: 24px; }
+    if !root.ask: Text { text: root.number; font-size: Theme.font-body; font-weight: 700; }
+}
+
+/// A square compact icon button; `enabled: false` greys it and ignores taps.
+component LayerButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: Compact.control;
+    height: Compact.control;
+    Icon { name: root.icon; size: 24px; color: root.enabled ? Theme.ink : Theme.line; }
+    TouchArea {
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+}
+
+/// The layer flyout's contents: a row per layer, top first (the eye shows
+/// and hides it; the rest of the row picks it), then add, up, down, delete
+/// and show or hide all. The flyout holding it is `5 * Compact.control +
+/// 6 * pad` wide and `3 * pad + rows * row-height + 1px + Compact.control` tall.
+export component LayerList inherits VerticalLayout {
+    in property <[LayerRow]> layers;
+    in property <int> current-layer;
+    in property <bool> all-layers-visible;
+    in property <int> max-layers: 8;
+    /// A layer row's height and the padding (the flyout's).
+    in property <length> row-height: 48px;
+    in property <length> pad: 6px;
+    /// add | delete | up | down (the current layer), pick | toggle (`index`),
+    /// all (1: show all, 0: hide all).
+    callback layer-op(string, int);
+    /// A layer was picked: the flyout closes.
+    callback picked();
+    padding: root.pad;
+    for l in root.layers: Rectangle {
+        height: root.row-height;
+        TouchArea {
+            clicked => {
+                root.layer-op("pick", l.index);
+                root.picked();
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            LayerButton {
+                y: (root.row-height - Compact.control) / 2;
+                icon: l.visible ? "eye" : "eye-off";
+                clicked => { root.layer-op("toggle", l.index); }
+            }
+            if l.ask: VerticalLayout { alignment: center; Icon { name: "ask"; size: 22px; } }
+            Text {
+                text: l.ask ? "Ask" : "Layer " + l.number;
+                font-size: Theme.font-body;
+                color: l.visible ? Theme.ink : Theme.muted;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        padding-top: root.pad;
+        spacing: root.pad;
+        LayerButton {
+            icon: "plus";
+            enabled: root.layers.length < root.max-layers;
+            clicked => { root.layer-op("add", 0); }
+        }
+        LayerButton {
+            icon: "arrow-up";
+            enabled: root.current-layer < root.layers.length - 1;
+            clicked => { root.layer-op("up", 0); }
+        }
+        LayerButton {
+            icon: "arrow-down";
+            enabled: root.current-layer > 0;
+            clicked => { root.layer-op("down", 0); }
+        }
+        LayerButton {
+            icon: "trash";
+            enabled: root.layers.length > 1;
+            clicked => { root.layer-op("delete", 0); }
+        }
+        // What it will do: show them all if any is hidden.
+        LayerButton {
+            icon: root.all-layers-visible ? "eye-off" : "eye";
+            clicked => { root.layer-op("all", root.all-layers-visible ? 0 : 1); }
+        }
+    }
+}

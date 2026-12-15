@@ -38,13 +38,10 @@ import { Icon } from "../../icons.slint";
 import { Card, NumberPad, TextField } from "../../widgets.slint";
 import { ReaderTop, ReaderBottom, GoToDrop, FontDrop, OptionsDrop, FontWarning } from "reader.slint";
 import { TemplatePicker } from "templates.slint";
+import { LayerRow, LayerBadge, LayerList } from "../layers.slint";
 
 export struct Brush { name: string, icon: string, }
 
-/// A row of the layer flyout (top layer first). `index` counts from the
-/// bottom layer, 0.
-/// `number` counts from the bottom layer, the Ask layer left out.
-export struct LayerRow { index: int, visible: bool, ask: bool, number: int, }
 /// A handwriting for Ask replies (Settings > Pen & ink).
 export struct HandRow { name: string, sample: image, }
 
@@ -191,20 +188,6 @@ component Cell inherits Rectangle {
 
 component CellIcon inherits Icon {
     size: 24px;
-}
-
-/// The current layer's number in a box.
-component LayerBadge inherits Rectangle {
-    in property <int> number;
-    /// The Ask layer: its icon, no number.
-    in property <bool> ask;
-    width: 26px;
-    height: 26px;
-    border-radius: Theme.radius-small;
-    border-width: root.ask ? 0 : Theme.stroke;
-    border-color: Theme.ink;
-    if root.ask: Icon { name: "ask"; size: 24px; }
-    if !root.ask: Text { text: root.number; font-size: Theme.font-body; font-weight: 700; }
 }
 
 /// A flyout row: icon and label, one action.
@@ -524,64 +507,16 @@ export component NotebookPage inherits Rectangle {
         border-top-right-radius: 0;
         border-bottom-right-radius: 0;
 
-        // Rows top layer first; the strip cell shows which is current. The
-        // eye shows and hides; the rest of the row picks.
-        if root.menu == "layers": VerticalLayout {
-            padding: Strip.pad;
-            for l in root.layers: Rectangle {
-                height: Strip.row;
-                TouchArea {
-                    clicked => {
-                        root.layer-op("pick", l.index);
-                        root.menu = "";
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    IconButton { width: Compact.control; height: Compact.control;
-                        y: (Strip.row - Compact.control) / 2;
-                        icon: l.visible ? "eye" : "eye-off";
-                        clicked => { root.layer-op("toggle", l.index); }
-                    }
-                    if l.ask: VerticalLayout { alignment: center; Icon { name: "ask"; size: 22px; } }
-                    Text {
-                        text: l.ask ? "Ask" : "Layer " + l.number;
-                        font-size: Theme.font-body;
-                        color: l.visible ? Theme.ink : Theme.muted;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.line; }
-            HorizontalLayout {
-                padding-top: Strip.pad;
-                spacing: Strip.pad;
-                IconButton { width: Compact.control; height: Compact.control;
-                    icon: "plus";
-                    enabled: root.layers.length < Tools.max-layers;
-                    clicked => { root.layer-op("add", 0); }
-                }
-                IconButton { width: Compact.control; height: Compact.control;
-                    icon: "arrow-up";
-                    enabled: root.current-layer < root.layers.length - 1;
-                    clicked => { root.layer-op("up", 0); }
-                }
-                IconButton { width: Compact.control; height: Compact.control;
-                    icon: "arrow-down";
-                    enabled: root.current-layer > 0;
-                    clicked => { root.layer-op("down", 0); }
-                }
-                IconButton { width: Compact.control; height: Compact.control;
-                    icon: "trash";
-                    enabled: root.layers.length > 1;
-                    clicked => { root.layer-op("delete", 0); }
-                }
-                // What it will do: show them all if any is hidden.
-                IconButton { width: Compact.control; height: Compact.control;
-                    icon: root.all-layers-visible ? "eye-off" : "eye";
-                    clicked => { root.layer-op("all", root.all-layers-visible ? 0 : 1); }
-                }
-            }
+        // The strip cell shows which layer is current.
+        if root.menu == "layers": LayerList {
+            layers: root.layers;
+            current-layer: root.current-layer;
+            all-layers-visible: root.all-layers-visible;
+            max-layers: Tools.max-layers;
+            row-height: Strip.row;
+            pad: Strip.pad;
+            layer-op(op, i) => { root.layer-op(op, i); }
+            picked => { root.menu = ""; }
         }
 
         if root.menu == "brush": VerticalLayout {
@@ -684,6 +619,10 @@ export component NotebookPage inherits Rectangle {
         y: root.strip-y;
         width: Strip.cell;
         height: root.strip-h;
+        // Square where an end cell joins its open flyout (the layers', from
+        // the collapsed strip's last cell).
+        border-top-left-radius: root.fly-open && root.menu-cell == 0 ? 0 : self.radius;
+        border-bottom-left-radius: root.fly-open && root.menu-cell == root.cells - 1 ? 0 : self.radius;
 
         // Collapsed: the current tool and colour (tap to open), move, and
         // the layer (opens the strip on the layer flyout).

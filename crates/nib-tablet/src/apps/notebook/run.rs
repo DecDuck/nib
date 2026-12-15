@@ -12,7 +12,7 @@ use super::file::Thread;
 use super::reader::Reader;
 use super::script::Hand;
 use super::{NOTEBOOK_EXT, Notebook, ReaderOp, Requests, Template, is_document};
-use crate::app::{AppWindow, LayerRow, NotebookUi, Palette};
+use crate::app::{AppWindow, NotebookUi, Palette};
 use crate::apps::{App, AppCx, Launch};
 use crate::cloud::Fail;
 use crate::display::InputEvent;
@@ -105,17 +105,7 @@ fn reading(ui: &NotebookUi) -> bool {
 /// The layers in the layer flyout, top first. Layers are numbered from the
 /// bottom, the Ask layer left out.
 fn show_layers(ui: &NotebookUi, layers: &[Layer], current: usize) {
-    let mut number = 0;
-    let mut rows: Vec<LayerRow> = layers
-        .iter()
-        .enumerate()
-        .map(|(i, l)| {
-            number += i32::from(!l.ask);
-            LayerRow { index: i as i32, visible: l.visible, ask: l.ask, number }
-        })
-        .collect();
-    rows.reverse();
-    ui.set_layers(Rc::new(slint::VecModel::from(rows)).into());
+    ui.set_layers(crate::apps::layer_rows(layers));
     ui.set_current_layer(current as i32);
     ui.set_all_layers_visible(layers.iter().all(|l| l.visible));
 }

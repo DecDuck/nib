@@ -42,7 +42,7 @@ Apps (the notebook, and any new one) are modules: `src/apps/<id>/` and `ui/apps/
    - The reader shows no chrome while reading but the optional progress line; a tap in the middle of the page
      brings the menu's two thin bars. Its pen starts annotating, and the strip appearing shows it; the reader's
      dropups (go to page, font size, options) don't mark the button they hang from.
-   - The map's brush and zoom flyouts don't mark the current choice: the strip's brush and zoom cells show it.
+   - The map's brush, layer and zoom flyouts don't mark the current choice: the strip's cells show it.
    - **Do** mark a choice that isn't visible anywhere else, e.g. the notebook's eraser and move cells
      are inverted while they are on, picked files get a ticked box, and the sort menu ticks the current order.
 3. **No animations.** No `animate`, no transitions, no kinetic flourishes. Content jumps to its new state.

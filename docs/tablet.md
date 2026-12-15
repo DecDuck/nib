@@ -249,9 +249,10 @@ refresh); strokes written meanwhile wait for the next reading. The placeholder s
 The Maps app (`src/apps/map/`, `ui/apps/map/`): story maps (`.map`, in the + menu; the launcher tile opens the most
 recent one), drawn like an old atlas, black on white. The pen paints with the brush picked in the strip's flyout:
 Land and Sea (the coast follows, ragged, with ripple lines out to sea, and the open sea beyond them stippled
-so it never looks like land), Rough coast (frays the coast into inlets, spits and islets: `Map::weather`), Mountains, Hills, Forest, Swamp and Grass
+so it never looks like land), Rough coast (frays the coast into inlets, spits and islets: `Map::weather`), Mountains, Hills, Forest, Desert, Swamp and Grass
 (scattered over the land under the brush, each symbol filled white so the ones in front hide the ones behind),
-City, Town, Castle, Ruins and Tower (stamped where the pen touches), Clear (takes symbols away), and the Pen
+Volcano, Lake, City, Castle, Town, House, Church, Tower, Ruins, Mill, Mine, Camp, Graveyard, Lighthouse, Bridge, Ship and
+Compass (stamped where the pen touches), Clear (takes symbols away), and the Pen
 (rivers, roads and names, on the shell's ink layer). The size cell cycles three sizes; for the scattered symbols it is also how thickly they fill (a few
 trees with the small brush, thick forest with the large one: `DENSITY`). The eraser cell, and the
 pen's eraser end, do the opposite of the brush: Sea for Land (and Land for Sea), smoothing for Rough coast, Clear for any symbol, erasing ink
@@ -259,15 +260,24 @@ for the Pen. A map has no edges: land is kept in 64-cell chunks wherever it is p
 the file card). With the Move cell on a finger drags the map (`Surface::Scroll`, the shell's fast frames, a flash
 when it lets go), and the zoom cell (showing the level) picks 25, 50, 100 or 200 % about the middle of the screen,
 reloading the ink at that scale (`Drawing::load_scaled`, endless) and flashing the page. The format and the drawing
-are nib-render's `map.rs` (version 2; version 1 files, the old fixed-size maps, are read). The map is drawn in
+are nib-render's `map.rs` (version 3; versions 2 and 1 are read). Most symbols are sprites from Kenney's
+Cartography Pack (CC0, `crates/nib-render/assets/kenney`, `sprite.rs`): each outline becomes black ink with a white
+backing (what it encloses), drawn 1-bit at any size with the outline kept at least 2 map pixels wide; hills, round
+trees, swamp and grass are still drawn as lines. `cargo test -p nib-render -- --ignored symbols_sheet` draws them all
+at three zooms into `target/screenshots/map-symbols.png`. Add a kind at the end of `Kind::ALL`: the file numbers them.
+The brush flyout lists the brushes in two columns. The map is drawn in
 256 px tiles at the zoom, kept (up to 160) until something on them changes, so a drag draws only the tiles coming
 into view; the tiles in view are copied into a canvas-sized buffer shown as 72 px bands. While the pen paints, each
 loop turn draws what changed as a sketch (the coast and symbol outlines, no ripples or shading) into the frame Slint
 drew and sends it out fast. On pen-up it dries: its tiles drawn again in full, its bands replaced, and Slint's
 redraw of them sent as one flashing refresh of the area that changed (`AppCx::flash`), which clears the fast
 frames' ghosts. On the strip, the pen is a finger.
+Layers (the layer cell, showing the current one's number, and the notebook's flyout, shared as
+`ui/apps/layers.slint`): each holds symbols and pen ink, the land under them all. They are the ink layer's layers;
+the map follows each change for its symbols (`Map::layer_added` and the like) and draws a hidden layer's nowhere,
+not in the web viewer or an export either. Showing or hiding one with symbols on redraws the map with a flash.
 Synced maps are exported as PNGs from the web UI ("Exporting maps" in `docs/server.md`).
-Screenshots: `24a`-`24d`.
+Screenshots: `24a`-`24e`.
 
 The ink layer is shared: `Drawing::owner` names the app whose ink is loaded, and an app saves or keeps ink only
 if it is its own (the notebook and the map each load theirs on open).

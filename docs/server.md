@@ -318,9 +318,10 @@ to a pixel: as the tablet shows it at 100 %, about 229 dpi), 2x or 4x (for print
 
 - `GET /files/export?path=&scale=` (plain axum, `previews.rs`): the PNG, as a download named after the map. `scale`
   is 1, 2 or 4 (else 400); a file that isn't a map is 404 (a type without pictures) or 400. The map is drawn in
-  strips straight into the PNG encoder (`nib_render::map::export_png`), its coast, symbols and ink in full, so a
-  large one needs no picture of it all in memory; one too big (over 20 000 pixels across) is a 400 saying so.
-  Not cached: exports are rare and can be large.
+  strips straight into the PNG encoder (`nib_render::map::export_png`), its coast, symbols and ink in full, and
+  the PNG is streamed out as it is written, so neither the picture nor the file is ever all in memory. One too
+  big (over 65 535 pixels across, `EXPORT_MAX`) is a 400 saying so, before anything is sent. A large export takes
+  minutes, so they run one at a time, apart from the previews' drawing. Not cached: exports are rare and large.
 - The page fetches it rather than navigating to it (`useMapExport`), so a refusal shows as a toast.
 
 ## The live connection

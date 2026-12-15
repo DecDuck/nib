@@ -7,7 +7,8 @@
 //! - `ink`: strokes and the rasteriser.
 //! - `notebook`, `notes`: the notebook file (`*.ink`) and a document's notes
 //!   (`<file>.nib`).
-//! - `map`: the world map file (`*.map`): land, symbols and ink, drawn like an atlas.
+//! - `map`: the world map file (`*.map`): land, symbols and ink, drawn like an atlas;
+//!   `sprite`, its symbols from Kenney's Cartography Pack (CC0, `assets/kenney`).
 //! - `preview`: file previews, and the image types they come back in.
 //! - `document`: PDF, EPUB and image pages through MuPDF (feature `documents`;
 //!   without it, only the constants and types), and `epub`, an EPUB's cover.
@@ -22,6 +23,7 @@ pub mod notebook;
 pub mod notes;
 pub mod pixel;
 pub mod preview;
+mod sprite;
 
 /// The Paper Pro's panel in pixels, portrait. A notebook page is the whole
 /// panel, and its strokes are stored in these pixels.

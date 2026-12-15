@@ -21,13 +21,16 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 
 use crate::geom::DirtyRect;
-use crate::ink::{self, Ink, Pt, StrokeData};
+use crate::ink::{self, Ink, Layer, Pt, StrokeData};
 use crate::notebook::{self, Notebook, Template};
 use crate::pixel::Bgrx;
+use crate::sprite;
 use crate::preview::Rgb;
 
 pub const MAP_EXT: &str = "map";
-const MAGIC: &[u8; 4] = b"MAP\x02";
+const MAGIC: &[u8; 4] = b"MAP\x03";
+/// Before layers: the same, symbols without one.
+const MAGIC_V2: &[u8; 4] = b"MAP\x02";
 const MAGIC_V1: &[u8; 4] = b"MAP\x01";
 
 /// The land mask's cell, panel pixels.
@@ -38,6 +41,9 @@ const COAST: f32 = 1.6;
 const RIPPLES: [f32; 3] = [12.0, 24.0, 37.0];
 /// How far the noise moves the coast, map pixels.
 const RAGGED: f32 = 13.0;
+/// The smallest scale the ripples are drawn at: below it they would run
+/// together (the three are 2.4, 4.8 and 7.4 pixels out here).
+const RIPPLES_FROM: f32 = 0.2;
 /// The open sea's stipple: about one dot per this many panel pixels each way.
 const DOT_GAP: f32 = 11.0;
 /// How far beyond a change to the land the drawing changes (ripples, noise).
@@ -45,6 +51,8 @@ pub const SHORE_REACH: f32 = 56.0;
 
 const INK: Bgrx = Bgrx::new(0, 0, 0);
 const SYMBOL_R: f32 = 1.5;
+/// The narrowest a sprite's outline is drawn, map pixels.
+const SPRITE_LINE: f32 = 2.0;
 
 /// What is drawn on the land.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,11 +68,82 @@ pub enum Kind {
     Castle,
     Ruins,
     Tower,
+    Church,
+    House,
+    Mill,
+    Lighthouse,
+    Ship,
+    Tent,
+    Mine,
+    Bridge,
+    Graveyard,
+    Volcano,
+    Compass,
+    Lake,
+    Cactus,
 }
 
 impl Kind {
-    const ALL: [Kind; 11] =
-        [Kind::Mountain, Kind::Hill, Kind::Tree, Kind::Pine, Kind::Swamp, Kind::Grass, Kind::City, Kind::Town, Kind::Castle, Kind::Ruins, Kind::Tower];
+    /// In the order the file numbers them: add new kinds at the end.
+    const ALL: [Kind; 24] = [
+        Kind::Mountain,
+        Kind::Hill,
+        Kind::Tree,
+        Kind::Pine,
+        Kind::Swamp,
+        Kind::Grass,
+        Kind::City,
+        Kind::Town,
+        Kind::Castle,
+        Kind::Ruins,
+        Kind::Tower,
+        Kind::Church,
+        Kind::House,
+        Kind::Mill,
+        Kind::Lighthouse,
+        Kind::Ship,
+        Kind::Tent,
+        Kind::Mine,
+        Kind::Bridge,
+        Kind::Graveyard,
+        Kind::Volcano,
+        Kind::Compass,
+        Kind::Lake,
+        Kind::Cactus,
+    ];
+
+    /// Its sprites (Kenney's: `sprite.rs`), one picked by a symbol's
+    /// variant; none for the kinds drawn as lines.
+    fn sprites(self) -> &'static [&'static str] {
+        match self {
+            Kind::Mountain => &["rocksMountain", "rocksA", "rocksB", "rocksTall"],
+            Kind::Pine => &["treePine", "treePineLarge"],
+            Kind::City => &["castleWide"],
+            Kind::Town => &["houses"],
+            Kind::Castle => &["castle"],
+            Kind::Ruins => &["ruins"],
+            Kind::Tower => &["tower"],
+            Kind::Church => &["church"],
+            Kind::House => &["house", "houseChimney", "houseSmall", "houseTall"],
+            Kind::Mill => &["mill"],
+            Kind::Lighthouse => &["lighthouse"],
+            Kind::Ship => &["ship"],
+            Kind::Tent => &["tent", "tipi"],
+            Kind::Mine => &["mine"],
+            Kind::Bridge => &["bridge"],
+            Kind::Graveyard => &["graveyard"],
+            Kind::Volcano => &["vulcano"],
+            Kind::Compass => &["compass"],
+            Kind::Lake => &["lake", "lakeRound"],
+            Kind::Cactus => &["cactus", "cactusLarge"],
+            Kind::Hill | Kind::Tree | Kind::Swamp | Kind::Grass => &[],
+        }
+    }
+
+    /// Scattered, so drawn either way round for variety.
+    fn mirrors(self) -> bool {
+        matches!(self, Kind::Mountain | Kind::Pine | Kind::Cactus | Kind::House | Kind::Tent)
+    }
 
     fn byte(self) -> u8 {
         Self::ALL.iter().position(|&k| k == self).unwrap_or(0) as u8
@@ -84,6 +163,8 @@ pub struct Symbol {
     pub size: f32,
     /// Picks among a kind's shapes and proportions.
     pub variant: u8,
+    /// The layer it is on (the ink's layers: [`Map::layers`]).
+    pub layer: u8,
 }
 
 impl Symbol {
@@ -115,23 +196,50 @@ pub enum Brush {
     Tower,
     /// Takes symbols away.
     Clear,
+    Desert,
+    Volcano,
+    Lake,
+    Church,
+    Village,
+    Mill,
+    Mine,
+    Tent,
+    Graveyard,
+    Lighthouse,
+    Bridge,
+    Ship,
+    Compass,
 }
 
 impl Brush {
-    pub const ALL: [Brush; 14] = [
+    /// The brush flyout's order: the land, then places, then Clear.
+    pub const ALL: [Brush; 27] = [
         Brush::Land,
         Brush::Sea,
         Brush::Rough,
         Brush::Mountains,
+        Brush::Volcano,
         Brush::Hills,
         Brush::Forest,
+        Brush::Desert,
         Brush::Swamp,
         Brush::Grass,
+        Brush::Lake,
         Brush::City,
-        Brush::Town,
         Brush::Castle,
-        Brush::Ruins,
+        Brush::Town,
+        Brush::Village,
+        Brush::Church,
         Brush::Tower,
+        Brush::Ruins,
+        Brush::Mill,
+        Brush::Mine,
+        Brush::Tent,
+        Brush::Graveyard,
+        Brush::Lighthouse,
+        Brush::Bridge,
+        Brush::Ship,
+        Brush::Compass,
         Brush::Clear,
     ];
 
@@ -152,6 +260,19 @@ impl Brush {
             Brush::Ruins => "Ruins",
             Brush::Tower => "Tower",
             Brush::Clear => "Clear symbols",
+            Brush::Desert => "Desert",
+            Brush::Volcano => "Volcano",
+            Brush::Lake => "Lake",
+            Brush::Church => "Church",
+            Brush::Village => "House",
+            Brush::Mill => "Mill",
+            Brush::Mine => "Mine",
+            Brush::Tent => "Camp",
+            Brush::Graveyard => "Graveyard",
+            Brush::Lighthouse => "Lighthouse",
+            Brush::Bridge => "Bridge",
+            Brush::Ship => "Ship",
+            Brush::Compass => "Compass",
         }
     }
 
@@ -163,6 +284,7 @@ impl Brush {
             Brush::Forest => Some((17.0, 24.0)),
             Brush::Swamp => Some((34.0, 28.0)),
             Brush::Grass => Some((30.0, 20.0)),
+            Brush::Desert => Some((44.0, 30.0)),
             _ => None,
         }
     }
@@ -175,6 +297,18 @@ impl Brush {
             Brush::Castle => Some((Kind::Castle, 50.0)),
             Brush::Ruins => Some((Kind::Ruins, 40.0)),
             Brush::Tower => Some((Kind::Tower, 44.0)),
+            Brush::Church => Some((Kind::Church, 50.0)),
+            Brush::Village => Some((Kind::House, 34.0)),
+            Brush::Mill => Some((Kind::Mill, 46.0)),
+            Brush::Mine => Some((Kind::Mine, 40.0)),
+            Brush::Tent => Some((Kind::Tent, 32.0)),
+            Brush::Graveyard => Some((Kind::Graveyard, 28.0)),
+            Brush::Lighthouse => Some((Kind::Lighthouse, 52.0)),
+            Brush::Bridge => Some((Kind::Bridge, 36.0)),
+            Brush::Ship => Some((Kind::Ship, 46.0)),
+            Brush::Compass => Some((Kind::Compass, 80.0)),
+            Brush::Volcano => Some((Kind::Volcano, 72.0)),
+            Brush::Lake => Some((Kind::Lake, 64.0)),
             _ => None,
         }
     }
@@ -187,6 +321,7 @@ impl Brush {
             Brush::Forest if hash % 3 == 0 => Kind::Pine,
             Brush::Forest => Kind::Tree,
             Brush::Swamp => Kind::Swamp,
+            Brush::Desert => Kind::Cactus,
             _ => Kind::Grass,
         }
     }
@@ -199,6 +334,7 @@ impl Brush {
             Brush::Forest => &[Kind::Tree, Kind::Pine],
             Brush::Swamp => &[Kind::Swamp],
             Brush::Grass => &[Kind::Grass],
+            Brush::Desert => &[Kind::Cactus],
             _ => &[],
         }
     }
@@ -214,6 +350,10 @@ pub struct Map {
     /// In drawing order (top to bottom: see [`Map::add`]).
     pub symbols: Vec<Symbol>,
     pub strokes: Vec<StrokeData>,
+    /// Layers, bottom first, never empty: each holds symbols and ink (the
+    /// land is under them all). Hidden ones are drawn nowhere.
+    pub layers: Vec<Layer>,
+    pub current_layer: usize,
 }
 
 /// A land chunk's cells per side.
@@ -239,7 +379,7 @@ impl Default for Map {
 impl Map {
     /// All sea.
     pub fn new(seed: u32) -> Self {
-        Map { seed, land: BTreeMap::new(), symbols: Vec::new(), strokes: Vec::new() }
+        Map { seed, land: BTreeMap::new(), symbols: Vec::new(), strokes: Vec::new(), layers: vec![Layer::default()], current_layer: 0 }
     }
 
     /// Land in cell (`c`, `r`).
@@ -281,6 +421,50 @@ impl Map {
             }
         }
         changed
+    }
+
+    /// Whether things on `layer` are drawn.
+    pub fn shows(&self, layer: u8) -> bool {
+        self.layers.get(layer as usize).is_none_or(|l| l.visible)
+    }
+
+    /// Follow the ink's layers adding one at `at` (`Ink::add_layer`): the
+    /// symbols there and above move up one.
+    pub fn layer_added(&mut self, at: usize) {
+        for s in self.symbols.iter_mut().filter(|s| s.layer as usize >= at) {
+            s.layer += 1;
+        }
+    }
+
+    /// Follow the ink's layers deleting layer `at` (`Ink::delete_layer`):
+    /// its symbols go, and with `removed` (it wasn't the only layer) those
+    /// above move down one.
+    pub fn layer_deleted(&mut self, at: usize, removed: bool) {
+        self.symbols.retain(|s| s.layer as usize != at);
+        if removed {
+            for s in self.symbols.iter_mut().filter(|s| s.layer as usize > at) {
+                s.layer -= 1;
+            }
+        }
+    }
+
+    /// Follow the ink's layers swapping `a` and `b` (`Ink::move_layer`).
+    pub fn layers_swapped(&mut self, a: usize, b: usize) {
+        for s in &mut self.symbols {
+            if s.layer as usize == a {
+                s.layer = b as u8;
+            } else if s.layer as usize == b {
+                s.layer = a as u8;
+            }
+        }
+    }
+
+    /// The ink as drawn: its strokes on the map's layers.
+    fn ink(&self, origin: (f32, f32), scale: f32) -> Ink {
+        let mut ink = Ink::default();
+        ink.replace(&self.strokes, origin, scale);
+        ink.set_layers(&self.layers, self.current_layer);
+        ink
     }
 
     /// Weather the coast in a disc. With `rough`, cells near it turn to land
@@ -352,7 +536,7 @@ impl Map {
     /// spot of a jittered grid fixed for the map (its spacing the brush's
     /// gap over `density`), unless one of its kind is already near. Returns
     /// the ones added.
-    pub fn scatter(&mut self, brush: Brush, x: f32, y: f32, radius: f32, density: f32) -> Vec<Symbol> {
+    pub fn scatter(&mut self, brush: Brush, x: f32, y: f32, radius: f32, density: f32, layer: u8) -> Vec<Symbol> {
         let Some((gap, size)) = brush.scatter() else { return Vec::new() };
         let gap = gap / density.max(0.1);
         let row_gap = gap * 0.87;
@@ -370,7 +554,7 @@ impl Map {
                     continue;
                 }
                 let kinds = brush.kinds();
-                let crowded = self.symbols.iter().any(|o| kinds.contains(&o.kind) && (o.x - sx).hypot(o.y - sy) < gap * 0.6);
+                let crowded = self.symbols.iter().any(|o| o.layer == layer && kinds.contains(&o.kind) && (o.x - sx).hypot(o.y - sy) < gap * 0.6);
                 if crowded {
                     continue;
                 }
@@ -381,6 +565,7 @@ impl Map {
                     // Whole pixels, as the file keeps them.
                     size: (size * (0.8 + 0.4 * unit(h.rotate_left(19)))).round(),
                     variant: (h >> 24) as u8,
+                    layer,
                 };
                 self.add(s);
                 added.push(s);
@@ -389,9 +574,9 @@ impl Map {
         added
     }
 
-    /// Take away the symbols standing in a disc; returns them.
-    pub fn clear(&mut self, x: f32, y: f32, radius: f32) -> Vec<Symbol> {
-        let (gone, kept) = self.symbols.iter().partition(|s| (s.x - x).hypot(s.y - y) <= radius);
+    /// Take away the symbols on `layer` standing in a disc; returns them.
+    pub fn clear(&mut self, x: f32, y: f32, radius: f32, layer: u8) -> Vec<Symbol> {
+        let (gone, kept) = self.symbols.iter().partition(|s| s.layer == layer && (s.x - x).hypot(s.y - y) <= radius);
         self.symbols = kept;
         gone
     }
@@ -533,7 +718,7 @@ pub fn paint(map: &Map, px: &mut [Bgrx], stride: usize, origin: (f32, f32), scal
     let shore = Shore::around(map, (x0, y0, x1, y1));
     let coast = COAST / scale;
     let ripple_w = 0.55 / scale;
-    let ripples = scale >= 0.45 && detail == Detail::Full;
+    let ripples = scale >= RIPPLES_FROM && detail == Detail::Full;
     // The open sea is stippled, past the ripples, so a stretch of it zoomed
     // in doesn't look like land.
     let stipple = detail == Detail::Full;
@@ -570,7 +755,7 @@ pub fn paint(map: &Map, px: &mut [Bgrx], stride: usize, origin: (f32, f32), scal
         }
     }
     let at = |(x, y): (f32, f32)| (origin.0 + x * scale, origin.1 + y * scale);
-    for s in &map.symbols {
+    for s in map.symbols.iter().filter(|s| map.shows(s.layer)) {
         let (x0, y0, x1, y1) = s.bounds();
         let ((ax, ay), (bx, by)) = (at((x0, y0)), at((x1, y1)));
         if DirtyRect::from_bounds(ax, ay, bx, by).intersect(clip).is_empty() {
@@ -615,30 +800,13 @@ fn arc(cx: f32, cy: f32, rx: f32, ry: f32, from: f32, to: f32, n: usize) -> Vec<
     (0..=n).map(|i| from + (to - from) * i as f32 / n as f32).map(|a| (cx + rx * a.cos(), cy + ry * a.sin())).collect()
 }
 
-/// A symbol's shapes, in its size from its base, y down: what is filled
+/// A symbol drawn as lines (the rest are sprites: [`Kind::sprites`]): its
+/// shapes, in its size from its base, y down: what is filled
 /// white (hiding what is behind) and the lines drawn over it.
 fn shapes(s: &Symbol) -> (Vec<Vec<(f32, f32)>>, Vec<Vec<(f32, f32)>>) {
     use std::f32::consts::PI;
     let v = |n: u8| (s.variant.rotate_left(n as u32) as f32) / 255.0;
-    let house = |x: f32, y: f32, w: f32| {
-        let body = vec![(x - w, y), (x - w, y - 1.1 * w), (x, y - 1.9 * w), (x + w, y - 1.1 * w), (x + w, y)];
-        (body.clone(), vec![body[..].to_vec(), vec![(x - w, y), (x + w, y)]])
-    };
     match s.kind {
-        Kind::Mountain => {
-            let (w, h) = (0.6 + 0.2 * v(0), 0.7 + 0.35 * v(3));
-            let peak = (-0.05 + 0.15 * (v(5) - 0.5), -h);
-            let outline = vec![(-w, 0.0), (peak.0 - 0.08, peak.1 + 0.12), peak, (peak.0 + 0.1, peak.1 + 0.16), (w, 0.0)];
-            let mut lines = vec![outline.clone()];
-            // The ridge, and shading down the shadowed (right) side.
-            lines.push(vec![peak, (peak.0 + 0.06, peak.1 + 0.35), (peak.0 - 0.02, peak.1 + 0.55)]);
-            for k in 1..=3 {
-                let t = k as f32 / 4.0;
-                let (x, y) = (peak.0 + 0.1 + (w - peak.0 - 0.1) * t, peak.1 + 0.16 + (-peak.1 - 0.16) * t);
-                lines.push(vec![(x - 0.03, y + 0.03), (x - 0.13, y + 0.13 * (1.0 - t * 0.5))]);
-            }
-            (vec![outline], lines)
-        }
         Kind::Hill => {
             let w = 0.55 + 0.15 * v(1);
             let hump = arc(0.0, 0.0, w, 0.45, PI, 2.0 * PI, 14);
@@ -649,13 +817,6 @@ fn shapes(s: &Symbol) -> (Vec<Vec<(f32, f32)>>, Vec<Vec<(f32, f32)>>) {
             let r = 0.32 + 0.08 * v(2);
             let crown = arc(0.0, -0.45 - r * 0.5, r, r * 1.1, 0.0, 2.0 * PI, 16);
             (vec![crown.clone()], vec![crown, vec![(0.0, -0.45 + r * 0.55), (0.0, 0.0)]])
-        }
-        Kind::Pine => {
-            let w = 0.28 + 0.06 * v(2);
-            let body = vec![(-w, -0.18), (0.0, -1.0), (w, -0.18)];
-            let mut filled = body.clone();
-            filled.push((-w, -0.18));
-            (vec![filled.clone()], vec![filled, vec![(0.0, -0.18), (0.0, 0.0)]])
         }
         Kind::Swamp => {
             let tuft = |x: f32| vec![vec![(x, 0.0), (x, -0.4)], vec![(x - 0.08, 0.0), (x - 0.2, -0.3)], vec![(x + 0.08, 0.0), (x + 0.2, -0.3)]];
@@ -668,79 +829,19 @@ fn shapes(s: &Symbol) -> (Vec<Vec<(f32, f32)>>, Vec<Vec<(f32, f32)>>) {
             let x = 0.2 * (v(3) - 0.5);
             (Vec::new(), vec![vec![(x - 0.25, -0.35), (x - 0.1, 0.0), (x, -0.4), (x + 0.1, 0.0), (x + 0.25, -0.35)]])
         }
-        Kind::Town => {
-            let mut fills = Vec::new();
-            let mut lines = Vec::new();
-            for (x, y, w) in [(-0.28, -0.05, 0.18), (0.25, -0.08, 0.15), (0.0, 0.08, 0.2)] {
-                let (f, l) = house(x, y, w);
-                fills.push(f);
-                lines.extend(l);
-            }
-            (fills, lines)
-        }
-        Kind::City => {
-            // A walled town: roofs and a church over a crenellated wall,
-            // a round tower at each end, a gate in the middle.
-            let mut fills = Vec::new();
-            let mut lines = Vec::new();
-            let top = -0.32;
-            for (x, w) in [(-0.27, 0.13), (0.03, 0.11), (0.31, 0.1)] {
-                let (f, l) = house(x, top, w);
-                fills.push(f);
-                lines.extend(l);
-            }
-            // The church: a nave and a short spire, left of the middle.
-            let nave = vec![(-0.16, top), (-0.16, -0.6), (-0.06, -0.72), (-0.06, -0.86), (0.0, -0.98), (0.06, -0.86), (0.06, -0.6), (0.12, top)];
-            fills.push(nave.clone());
-            lines.push(nave);
-            let mut wall = vec![(-0.44, 0.0), (-0.44, top)];
-            for k in 0..7 {
-                let x = -0.44 + k as f32 * 0.88 / 7.0;
-                let w = 0.88 / 14.0;
-                wall.extend([(x + w * 0.5, top), (x + w * 0.5, top - 0.06), (x + w * 1.5, top - 0.06), (x + w * 1.5, top)]);
-            }
-            wall.extend([(0.44, top), (0.44, 0.0)]);
-            fills.push(wall.clone());
-            lines.push([wall, vec![(-0.44, 0.0)]].concat());
-            for x in [-0.54f32, 0.54] {
-                let tower = vec![(x - 0.1, 0.0), (x - 0.1, -0.46), (x - 0.12, -0.46), (x - 0.12, -0.56), (x + 0.12, -0.56), (x + 0.12, -0.46), (x + 0.1, -0.46), (x + 0.1, 0.0)];
-                fills.push(tower.clone());
-                lines.push([tower, vec![(x - 0.1, 0.0)]].concat());
-            }
-            lines.push(arc(0.0, -0.1, 0.07, 0.08, std::f32::consts::PI, 2.0 * std::f32::consts::PI, 8).into_iter().chain([(0.07, 0.0)]).collect());
-            lines.last_mut().unwrap().insert(0, (-0.07, 0.0));
-            (fills, lines)
-        }
-        Kind::Castle => {
-            let walls = vec![(-0.5, 0.0), (-0.5, -0.5), (0.5, -0.5), (0.5, 0.0)];
-            let keep = vec![(-0.18, -0.5), (-0.18, -0.95), (0.18, -0.95), (0.18, -0.5)];
-            let mut lines = vec![[walls.clone(), vec![(-0.5, 0.0), (0.5, 0.0)]].concat(), keep.clone()];
-            for x in [-0.5f32, 0.5] {
-                lines.push(vec![(x - 0.1, -0.5), (x - 0.1, -0.7), (x + 0.1, -0.7), (x + 0.1, -0.5)]);
-            }
-            for x in [-0.18f32, -0.06, 0.06] {
-                lines.push(vec![(x, -0.95), (x, -1.05), (x + 0.12, -1.05), (x + 0.12, -0.95)]);
-            }
-            lines.push(vec![(-0.08, 0.0), (-0.08, -0.18), (0.0, -0.26), (0.08, -0.18), (0.08, 0.0)]);
-            (vec![walls, keep], lines)
-        }
-        Kind::Ruins => {
-            let a = vec![(-0.5, 0.0), (-0.5, -0.55), (-0.38, -0.7), (-0.3, -0.45), (-0.2, -0.5), (-0.2, 0.0)];
-            let b = vec![(0.05, 0.0), (0.05, -0.35), (0.15, -0.42), (0.22, -0.3), (0.3, -0.38), (0.3, 0.0)];
-            let lines = vec![a.clone(), b.clone(), vec![(-0.6, 0.0), (0.55, 0.0)], vec![(0.42, -0.05), (0.5, -0.12)]];
-            (vec![a, b], lines)
-        }
-        Kind::Tower => {
-            let body = vec![(-0.2, 0.0), (-0.16, -0.8), (0.16, -0.8), (0.2, 0.0)];
-            let mut lines = vec![[body.clone(), vec![(-0.2, 0.0)]].concat()];
-            lines.push(vec![(-0.24, -0.8), (-0.24, -0.98), (-0.08, -0.98), (-0.08, -0.88), (0.08, -0.88), (0.08, -0.98), (0.24, -0.98), (0.24, -0.8), (-0.24, -0.8)]);
-            lines.push(vec![(-0.05, -0.5), (-0.05, -0.4), (0.05, -0.4), (0.05, -0.5), (-0.05, -0.5)]);
-            (vec![body], lines)
-        }
+        _ => (Vec::new(), Vec::new()),
     }
 }
 
 fn draw_symbol(px: &mut [Bgrx], stride: usize, clip: DirtyRect, s: &Symbol, at: &dyn Fn((f32, f32)) -> (f32, f32), scale: f32, detail: Detail) {
+    let sprites = s.kind.sprites();
+    if !sprites.is_empty() {
+        let sprite = sprite::get(sprites[s.variant as usize % sprites.len()]);
+        let mirror = s.kind.mirrors() && s.variant & 0x40 != 0;
+        let line = (SPRITE_LINE * scale).max(1.2);
+        sprite.draw(px, stride, clip, at((s.x, s.y)), s.size * scale, mirror, line);
+        return;
+    }
     let (fills, mut lines) = shapes(s);
     if detail == Detail::Sketch {
         // The outline is each shape's first line.
@@ -794,7 +895,7 @@ pub fn swatch(brush: Brush, size: u32) -> (u32, u32, Vec<u8>) {
             }
         }
         Brush::Clear => {
-            let s = Symbol { kind: Kind::Tree, x: n * 0.5, y: n * 0.8, size: n * 0.6, variant: 0 };
+            let s = Symbol { kind: Kind::Tree, x: n * 0.5, y: n * 0.8, size: n * 0.6, variant: 0, layer: 0 };
             draw_symbol(&mut px, size as usize, clip, &s, &|p| p, 1.0, Detail::Full);
             let r = 2.0;
             ink::polyline(&mut px, size as usize, clip, &[Pt { x: n * 0.2, y: n * 0.2, r }, Pt { x: n * 0.8, y: n * 0.8, r }], INK);
@@ -806,10 +907,10 @@ pub fn swatch(brush: Brush, size: u32) -> (u32, u32, Vec<u8>) {
                     let s = (n / sz).min(1.6) * sz * 0.55;
                     [(0.3, 0.62, 0), (0.7, 0.66, 90), (0.5, 0.86, 200)]
                         .iter()
-                        .map(|&(x, y, v)| Symbol { kind: brush.kind_at(v as u32 >> 1), x: n * x, y: n * y, size: s, variant: v })
+                        .map(|&(x, y, v)| Symbol { kind: brush.kind_at(v as u32 >> 1), x: n * x, y: n * y, size: s, variant: v, layer: 0 })
                         .collect()
                 }
-                (_, Some((kind, _))) => vec![Symbol { kind, x: n * 0.5, y: n * 0.85, size: n * 0.7, variant: 0 }],
+                (_, Some((kind, _))) => vec![Symbol { kind, x: n * 0.5, y: n * 0.85, size: n * 0.7, variant: 0, layer: 0 }],
                 _ => Vec::new(),
             };
             for s in &symbols {
@@ -832,17 +933,16 @@ pub fn preview(map: &Map, size: (u32, u32)) -> Rgb {
         let origin = ((w as f32 - bw * scale) / 2.0 - bx * scale, (h as f32 - bh * scale) / 2.0 - by * scale);
         let clip = DirtyRect::new(0, 0, w, h);
         paint(map, &mut px, w as usize, origin, scale, clip, Detail::Full);
-        let mut ink = Ink::default();
-        ink.replace(&map.strokes, origin, scale);
-        ink.paint(&mut px, w as usize, clip);
+        map.ink(origin, scale).paint(&mut px, w as usize, clip);
     }
     Rgb { width: w, height: h, data: px.iter().flat_map(|p| [p.r, p.g, p.b]).collect() }
 }
 
 // --- Pictures of the whole map -------------------------------------------------
 
-/// The longest side an export may have, in pixels.
-pub const EXPORT_MAX: u32 = 20_000;
+/// The longest side an export may have, in pixels: as big as most image
+/// software opens (a 4x export of a map 16 000 map pixels across).
+pub const EXPORT_MAX: u32 = 65_535;
 /// Rows drawn at a time for an export.
 const STRIP: u32 = 256;
 
@@ -866,9 +966,7 @@ fn strip(map: &Map, e: Bounds, scale: f32, w: u32, y0: u32, rows: u32) -> Vec<Bg
     let origin = (-e.0 * scale, -e.1 * scale - y0 as f32);
     let clip = DirtyRect::new(0, 0, w, rows);
     paint(map, &mut px, w as usize, origin, scale, clip, Detail::Full);
-    let mut ink = Ink::default();
-    ink.replace(&map.strokes, origin, scale);
-    ink.paint(&mut px, w as usize, clip);
+    map.ink(origin, scale).paint(&mut px, w as usize, clip);
     px
 }
 
@@ -926,18 +1024,22 @@ pub fn encode(map: &Map) -> Vec<u8> {
         out.extend_from_slice(&s.x.to_le_bytes());
         out.extend_from_slice(&s.y.to_le_bytes());
         out.push(s.size.clamp(1.0, 255.0) as u8);
+        out.push(s.layer);
     }
-    out.extend(notebook::encode(&Notebook::new(Template::Blank, map.strokes.clone())));
+    let ink = Notebook { strokes: map.strokes.clone(), layers: map.layers.clone(), current_layer: map.current_layer, ..Notebook::new(Template::Blank, Vec::new()) };
+    out.extend(notebook::encode(&ink));
     out
 }
 
-/// Reads this version and version 1 (one screen: `u16` width and height,
-/// the seed, the mask as bits row by row, symbols at `u16` positions).
+/// Reads this version, version 2 (symbols without a layer: all on the
+/// first) and version 1 (one screen: `u16` width and height, the seed, the
+/// mask as bits row by row, symbols at `u16` positions).
 pub fn decode(bytes: &[u8]) -> io::Result<Map> {
     let bad = || io::Error::new(ErrorKind::InvalidData, "truncated or corrupt map");
-    let v1 = match bytes.get(..4) {
-        Some(m) if m == MAGIC => false,
-        Some(m) if m == MAGIC_V1 => true,
+    let (v1, layered) = match bytes.get(..4) {
+        Some(m) if m == MAGIC => (false, true),
+        Some(m) if m == MAGIC_V2 => (false, false),
+        Some(m) if m == MAGIC_V1 => (true, false),
         _ => return Err(io::Error::new(ErrorKind::InvalidData, "not a nib map")),
     };
     let mut at = 4usize;
@@ -977,13 +1079,20 @@ pub fn decode(bytes: &[u8]) -> io::Result<Map> {
     }
     let count = u32_of(take(4)?) as usize;
     for _ in 0..count {
-        let s = take(if v1 { 7 } else { 11 })?;
+        let s = take(if v1 { 7 } else if layered { 12 } else { 11 })?;
         let Some(kind) = Kind::from_byte(s[0]) else { continue };
         let (x, y, size) = if v1 { (u16_of(&s[2..4]) as f32, u16_of(&s[4..6]) as f32, s[6]) } else { (f32_of(&s[2..6]), f32_of(&s[6..10]), s[10]) };
-        map.symbols.push(Symbol { kind, variant: s[1], x, y, size: size as f32 });
+        let layer = if layered { s[11] } else { 0 };
+        map.symbols.push(Symbol { kind, variant: s[1], x, y, size: size as f32, layer });
     }
     map.symbols.sort_by(|a, b| a.y.total_cmp(&b.y));
-    map.strokes = notebook::decode(&bytes[at..])?.strokes;
+    let ink = notebook::decode(&bytes[at..])?;
+    map.strokes = ink.strokes;
+    // Enough layers for every symbol and stroke on one.
+    let used = map.symbols.iter().map(|s| s.layer).chain(map.strokes.iter().map(|s| s.layer)).max().map_or(1, |l| l as usize + 1);
+    map.layers = ink.layers;
+    map.layers.resize(map.layers.len().max(used).max(1), Layer::default());
+    map.current_layer = ink.current_layer.min(map.layers.len() - 1);
     Ok(map)
 }
 
@@ -1003,8 +1112,8 @@ mod tests {
         // Land on the far side of the origin too: the map has no edges.
         assert!(map.paint_land(-900.0, -40.0, 60.0, true));
         assert!(map.is_land(-900.0, -40.0) && !map.is_land(-700.0, -40.0));
-        assert!(!map.scatter(Brush::Mountains, 200.0, 150.0, 60.0, 1.0).is_empty());
-        map.add(Symbol { kind: Kind::City, x: -880.0, y: -30.0, size: 60.0, variant: 3 });
+        assert!(!map.scatter(Brush::Mountains, 200.0, 150.0, 60.0, 1.0, 0).is_empty());
+        map.add(Symbol { kind: Kind::City, x: -880.0, y: -30.0, size: 60.0, variant: 3, layer: 0 });
         map.strokes.push(StrokeData { color: INK, pts: vec![Pt { x: 1.0, y: 2.0, r: 3.0 }], layer: 0, highlight: false, halo: false });
         let back = decode(&encode(&map)).unwrap();
         assert_eq!(back, map);
@@ -1015,6 +1124,60 @@ mod tests {
         gone.paint_land(200.0, 150.0, 200.0, false);
         assert_eq!(gone.land.len(), 0);
         assert_eq!(gone.bounds(), None);
+    }
+
+    #[test]
+    fn layers_hold_symbols_and_ink() {
+        let mut map = island();
+        map.layers = vec![Layer::default(), Layer::default()];
+        map.current_layer = 1;
+        let base = map.scatter(Brush::Forest, 200.0, 150.0, 60.0, 1.0, 0).len();
+        // The second layer fills the same spots: layers don't crowd each other.
+        let top = map.scatter(Brush::Forest, 200.0, 150.0, 60.0, 1.0, 1).len();
+        assert!(base > 3 && top == base, "{base} and {top}");
+        map.add(Symbol { kind: Kind::Town, x: 200.0, y: 150.0, size: 42.0, variant: 0, layer: 1 });
+        map.strokes.push(StrokeData { color: INK, pts: vec![Pt { x: 150.0, y: 120.0, r: 4.0 }, Pt { x: 250.0, y: 120.0, r: 4.0 }], layer: 1, highlight: false, halo: false });
+        let back = decode(&encode(&map)).unwrap();
+        assert_eq!(back, map, "layers and the symbols on them are kept");
+        // Clear takes only the given layer's.
+        let mut cleared = map.clone();
+        assert_eq!(cleared.clear(200.0, 150.0, 300.0, 1).len(), top + 1);
+        assert_eq!(cleared.symbols.len(), base);
+        // A hidden layer's symbols and ink aren't drawn, here or exported.
+        let inked = |m: &Map| picture(m, 300).data.chunks(3).filter(|p| p[0] < 50).count();
+        let shown = inked(&map);
+        map.layers[1].visible = false;
+        let hidden = inked(&map);
+        let mut flat = map.clone();
+        flat.symbols.retain(|s| s.layer == 0);
+        flat.strokes.clear();
+        assert!(hidden < shown, "{hidden} of {shown}");
+        assert_eq!(hidden, inked(&flat), "as if the layer weren't there");
+        // Following the ink's layer ops.
+        let mut m = map.clone();
+        m.layer_added(1);
+        assert!(m.symbols.iter().all(|s| s.layer == 0 || s.layer == 2));
+        m.layers_swapped(0, 2);
+        assert_eq!(m.symbols.iter().filter(|s| s.layer == 0).count(), top + 1);
+        m.layer_deleted(0, true);
+        assert_eq!(m.symbols.len(), base);
+        assert!(m.symbols.iter().all(|s| s.layer == 1));
+        m.layer_deleted(1, false);
+        assert!(m.symbols.is_empty());
+    }
+
+    #[test]
+    fn reads_version_2_maps() {
+        let mut map = island();
+        map.scatter(Brush::Hills, 200.0, 150.0, 60.0, 1.0, 0);
+        let mut v2 = encode(&map);
+        // Version 2: the same less each symbol's layer byte.
+        v2[..4].copy_from_slice(MAGIC_V2);
+        let start = 4 + 4 + 4 + map.land.len() * (8 + CHUNK as usize * 8) + 4;
+        for i in (0..map.symbols.len()).rev() {
+            v2.remove(start + i * 12 + 11);
+        }
+        assert_eq!(decode(&v2).unwrap(), map);
     }
 
     #[test]
@@ -1037,16 +1200,16 @@ mod tests {
     #[test]
     fn symbols_scatter_on_land_only_and_not_twice() {
         let mut map = island();
-        let first = map.scatter(Brush::Forest, 200.0, 150.0, 200.0, 1.0);
+        let first = map.scatter(Brush::Forest, 200.0, 150.0, 200.0, 1.0, 0);
         assert!(first.len() > 20, "a forest: {}", first.len());
         assert!(first.iter().all(|s| map.is_land(s.x, s.y)), "on land");
-        assert!(map.scatter(Brush::Forest, 200.0, 150.0, 200.0, 1.0).is_empty(), "the same spots aren't filled twice");
+        assert!(map.scatter(Brush::Forest, 200.0, 150.0, 200.0, 1.0, 0).is_empty(), "the same spots aren't filled twice");
         let (mut sparse, mut dense) = (island(), island());
-        let few = sparse.scatter(Brush::Forest, 200.0, 150.0, 80.0, 0.5).len();
-        let many = dense.scatter(Brush::Forest, 200.0, 150.0, 80.0, 1.6).len();
+        let few = sparse.scatter(Brush::Forest, 200.0, 150.0, 80.0, 0.5, 0).len();
+        let many = dense.scatter(Brush::Forest, 200.0, 150.0, 80.0, 1.6, 0).len();
         assert!(few * 4 < many, "denser: {few} then {many}");
         assert!(map.symbols.windows(2).all(|w| w[0].y <= w[1].y), "drawn top to bottom");
-        let gone = map.clear(200.0, 150.0, 30.0);
+        let gone = map.clear(200.0, 150.0, 30.0, 0);
         assert!(!gone.is_empty() && gone.len() < first.len());
     }
 
@@ -1071,7 +1234,7 @@ mod tests {
         assert!(whole.data.chunks(3).filter(|p| p[0] < 50).count() > 1000, "drawn, ink and all");
         let blank = picture_size(&Map::default(), 1.0);
         assert_eq!(blank, (512, 512));
-        assert!(export_png(&map, 100.0, Vec::new()).is_err(), "too big");
+        assert!(export_png(&map, 300.0, Vec::new()).is_err(), "too big");
     }
 
     #[test]
@@ -1116,7 +1279,13 @@ mod tests {
         paint(&map, &mut far, w as usize, (50.0, 0.0), 0.5, all, Detail::Full);
         assert!(black(&far, 0, 80, 75) < 8, "open sea west of it, a stipple dot or two");
         assert!(longest(&far, 100, 110, 75) >= 2, "its west coast at 50 + (200 - 90) / 2");
-        map.add(Symbol { kind: Kind::Mountain, x: 200.0, y: 160.0, size: 58.0, variant: 0 });
+        // Fitted small, as a big map is in the web viewer: still rippled.
+        let mut small = vec![Bgrx::WHITE; (w * h) as usize];
+        paint(&map, &mut small, w as usize, (0.0, 0.0), 0.25, all, Detail::Full);
+        let row: Vec<bool> = (0..60).map(|x| small[(37 * w + x) as usize] == INK).collect();
+        let lines = row.windows(2).filter(|p| !p[0] && p[1]).count();
+        assert!(lines >= 3, "the coast and ripples at 25 %: {row:?}");
+        map.add(Symbol { kind: Kind::Mountain, x: 200.0, y: 160.0, size: 58.0, variant: 0, layer: 0 });
         paint(&map, &mut px, w as usize, (0.0, 0.0), 1.0, DirtyRect::new(150, 80, 100, 100), Detail::Full);
         assert!(black(&px, 170, 230, 150) > 0, "the mountain is drawn");
         assert_eq!(preview(&map, (120, 160)).data.len(), 120 * 160 * 3);
@@ -1130,5 +1299,69 @@ mod tests {
             let (_, _, data) = swatch(b, 64);
             assert!(data.chunks(4).any(|p| p[3] == 255), "{b:?} has an icon");
         }
+    }
+
+    /// Every symbol and brush icon at the tablet's zooms, for a look:
+    /// `target/screenshots/map-symbols.png`.
+    #[test]
+    #[ignore]
+    fn symbols_sheet() {
+        let mut map = Map::new(3);
+        map.paint_land(0.0, 0.0, 4000.0, true);
+        let (cols, cell) = (8usize, 120.0f32);
+        for (i, kind) in Kind::ALL.iter().enumerate() {
+            let size = Brush::ALL.iter().find_map(|b| b.stamp().filter(|s| s.0 == *kind).map(|s| s.1)).unwrap_or(match kind {
+                Kind::Mountain => 64.0,
+                Kind::Hill => 40.0,
+                Kind::Tree | Kind::Pine => 24.0,
+                Kind::Cactus => 30.0,
+                _ => 28.0,
+            });
+            let (x, y) = ((i % cols) as f32 * cell + cell / 2.0, (i / cols) as f32 * cell + cell * 0.8);
+            map.add(Symbol { kind: *kind, x, y, size, variant: i as u8, layer: 0 });
+        }
+        let forest = 4.0 * cell;
+        map.scatter(Brush::Forest, 2.0 * cell, forest, 100.0, 1.0, 0);
+        map.scatter(Brush::Mountains, 5.5 * cell, forest, 140.0, 1.0, 0);
+        map.scatter(Brush::Desert, 2.0 * cell, forest + 2.0 * cell, 100.0, 1.0, 0);
+        let (w, h) = ((cols as f32 * cell) as u32, (7.0 * cell) as u32);
+        let mut sheet = Vec::new();
+        for scale in [0.5f32, 1.0, 2.0] {
+            let (sw, sh) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+            let mut px = vec![Bgrx::WHITE; (sw * sh) as usize];
+            paint(&map, &mut px, sw as usize, (0.0, 0.0), scale, DirtyRect::new(0, 0, sw, sh), Detail::Full);
+            sheet.push((sw, sh, px));
+        }
+        let icons: Vec<_> = Brush::ALL.iter().map(|&b| swatch(b, 80)).collect();
+        let width = sheet.iter().map(|s| s.0).max().unwrap();
+        let height = sheet.iter().map(|s| s.1 + 8).sum::<u32>() + 90;
+        let mut out = vec![200u8; (width * height * 3) as usize];
+        let mut top = 0;
+        for (sw, sh, px) in &sheet {
+            for y in 0..*sh {
+                for x in 0..*sw {
+                    let p = px[(y * sw + x) as usize];
+                    let o = (((top + y) * width + x) * 3) as usize;
+                    out[o..o + 3].copy_from_slice(&[p.r, p.g, p.b]);
+                }
+            }
+            top += sh + 8;
+        }
+        for (i, (w, h, data)) in icons.iter().enumerate() {
+            for y in 0..*h {
+                for x in 0..*w {
+                    let a = data[((y * w + x) * 4 + 3) as usize];
+                    let o = (((top + y) * width + i as u32 * 84 + x) * 3) as usize;
+                    if o + 3 <= out.len() && i as u32 * 84 + x < width {
+                        let v = if a > 0 { 0 } else { 255 };
+                        out[o..o + 3].copy_from_slice(&[v, v, v]);
+                    }
+                }
+            }
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = Rgb { width, height, data: out }.png().unwrap();
+        std::fs::write(dir.join("map-symbols.png"), png).unwrap();
     }
 }

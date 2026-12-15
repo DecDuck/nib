@@ -46,7 +46,7 @@ pub const SIZE: (u32, u32) = (360, 450);
 pub const WIDTHS: [u32; 5] = [480, 800, 1200, 1600, 2000];
 /// Bumped whenever pictures are drawn differently, so browsers don't keep
 /// old ones.
-const VERSION: u32 = 2;
+const VERSION: u32 = 4;
 /// Pictures kept in memory, in PNG bytes.
 const KEEP: usize = 96 << 20;
 /// Files kept in memory, to draw more pages of.
@@ -112,6 +112,9 @@ pub struct Previews {
     files: Mutex<Kept<(Uuid, Vec<u8>)>>,
     views: Mutex<HashMap<(Uuid, String), FileView>>,
     drawing: Semaphore,
+    /// Map exports: one at a time, and not in `drawing`'s way (a large one
+    /// takes minutes).
+    exports: std::sync::Arc<Semaphore>,
 }
 
 impl Default for Previews {
@@ -121,6 +124,7 @@ impl Default for Previews {
             files: Mutex::new(Kept::new(KEEP_FILES)),
             views: Mutex::default(),
             drawing: Semaphore::new(AT_ONCE),
+            exports: std::sync::Arc::new(Semaphore::new(1)),
         }
     }
 }
@@ -379,7 +383,9 @@ fn one() -> f32 {
 pub const EXPORT_SCALES: [f32; 3] = [1.0, 2.0, 4.0];
 
 /// All of a map as a PNG download (`<name>.png`), drawn at `scale` (one of
-/// [`EXPORT_SCALES`]). Not kept: it can be large, and is asked for rarely.
+/// [`EXPORT_SCALES`]). Streamed as it is drawn, a strip at a time, so a large
+/// one (up to `EXPORT_MAX` pixels across) is never all in memory; one export
+/// at a time, apart from the previews. Not kept: rare, and can be large.
 pub async fn export(State(state): State<AppState>, me: CurrentUser, Query(q): Query<ExportQuery>) -> Result<Response, ApiError> {
     let user = me.user.id;
     if !EXPORT_SCALES.contains(&q.scale) {
@@ -391,25 +397,51 @@ pub async fn export(State(state): State<AppState>, me: CurrentUser, Query(q): Qu
     }
     let data = state.previews.file(&state.db, user, &found.hash).await?;
     let scale = q.scale;
-    let drawn = {
-        let _drawing = state.previews.drawing.acquire().await.map_err(|e| ApiError::Internal(e.to_string()))?;
-        tokio::task::spawn_blocking(move || {
-            let map = nib_render::map::decode(&data)?;
-            let mut png = Vec::new();
-            nib_render::map::export_png(&map, scale, &mut png)?;
-            Ok::<_, std::io::Error>(png)
-        })
+    let map = tokio::task::spawn_blocking(move || nib_render::map::decode(&data))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?
-    };
-    let png = drawn.map_err(|e| match e.kind() {
-        std::io::ErrorKind::InvalidInput => ApiError::BadRequest(format!("{} is too big to export at {scale}x: {e}.", q.path)),
-        _ => ApiError::NotFound(format!("{} can't be read as a map.", q.path)),
-    })?;
+        .map_err(|_| ApiError::NotFound(format!("{} can't be read as a map.", q.path)))?;
+    // Refused before anything is sent: once the PNG streams, it can't be.
+    let (w, h) = nib_render::map::picture_size(&map, scale);
+    if w.max(h) > nib_render::map::EXPORT_MAX {
+        let max = nib_render::map::EXPORT_MAX;
+        return Err(ApiError::BadRequest(format!("{} at {scale}x would be {w} x {h} pixels, more than {max} across.", q.path)));
+    }
+    let turn = state.previews.exports.clone().acquire_owned().await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(4);
+    let what = q.path.clone();
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, Chunks(tx.clone()));
+        let drawn = nib_render::map::export_png(&map, scale, &mut out).and_then(|_| std::io::Write::flush(&mut out));
+        if let Err(e) = drawn {
+            // Gone (the browser left) or failed: the download stops short.
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                eprintln!("nib-server: export of {what} failed: {e}");
+                let _ = tx.blocking_send(Err(e));
+            }
+        }
+    });
+    let body = axum::body::Body::from_stream(futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) }));
     let file = q.path.rsplit('/').next().unwrap_or(&q.path);
     let name = format!("{}.png", file.strip_suffix(".map").unwrap_or(file));
     let disposition = crate::files::disposition(&name);
-    Ok(([(CONTENT_TYPE, "image/png".to_string()), (axum::http::header::CONTENT_DISPOSITION, disposition)], png).into_response())
+    Ok(([(CONTENT_TYPE, "image/png".to_string()), (axum::http::header::CONTENT_DISPOSITION, disposition)], body).into_response())
+}
+
+/// An export's bytes, sent on to the response as they are written. Fails
+/// once nobody is listening, which stops the drawing.
+struct Chunks(tokio::sync::mpsc::Sender<std::io::Result<Bytes>>);
+
+impl std::io::Write for Chunks {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.blocking_send(Ok(Bytes::copy_from_slice(buf))).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Draw a file card's picture ([`SIZE`]) as a PNG; `page` for a PDF.

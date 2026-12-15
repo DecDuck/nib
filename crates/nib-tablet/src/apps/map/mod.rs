@@ -28,19 +28,19 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
 use slint::{ComponentHandle as _, Global as _, Model as _};
 
-pub use nib_render::map::{Bounds, Brush, Detail, Kind, MAP_EXT, Map, Symbol};
+pub use nib_render::map::{Bounds, Brush, Detail, MAP_EXT, Map, Symbol};
 
 use crate::app::{AppWindow, BrushRow, MapUi};
 use crate::apps::{App, AppCx, AppDef, Card, FileType, Launch, NewKind, PreviewCx};
 use crate::display::InputEvent;
-use crate::drawing::{BRUSHES, Tip};
+use crate::drawing::{BRUSHES, LayerOp, Tip};
 use crate::geom::DirtyRect;
-use crate::ink::Layer;
 use crate::library_ui::LibraryUi;
 use crate::pixel::Bgrx;
 use crate::previews::{Preview, PreviewKey, SIZE};
@@ -186,7 +186,14 @@ fn start(ui: &AppWindow, library: &Rc<LibraryUi>) -> Box<dyn App> {
             Err(e) => eprintln!("nib-tablet: could not create a map in {folder:?}: {e}"),
         }
     });
-    Box::new(MapApp::default())
+    let layer_ops: Rc<RefCell<Vec<LayerOp>>> = Rc::default();
+    let q = layer_ops.clone();
+    g.on_layer_op(move |op, i| {
+        if let Some(op) = crate::apps::layer_op(&op, i) {
+            q.borrow_mut().push(op);
+        }
+    });
+    Box::new(MapApp { layer_ops, ..MapApp::default() })
 }
 
 // --- The running app -----------------------------------------------------------
@@ -262,6 +269,8 @@ pub struct MapApp {
     painting: Option<(Brush, f32, f32)>,
     /// The pen is down on the ink layer (pen or eraser).
     inking: bool,
+    /// From the layer flyout, applied on the next frame.
+    layer_ops: Rc<RefCell<Vec<LayerOp>>>,
 }
 
 /// Band `i` of the map as an image.
@@ -322,16 +331,16 @@ impl Open {
 
     /// One dab of `brush` at map (`x`, `y`), at strip size `size` (0 to 2)
     /// and zoom `scale`: note what it changed.
-    fn dab(&mut self, brush: Brush, x: f32, y: f32, size: usize, scale: f32) {
+    fn dab(&mut self, brush: Brush, x: f32, y: f32, size: usize, scale: f32, layer: u8) {
         let radius = RADII[size] / scale;
         let symbols = |list: Vec<Symbol>| list.iter().map(Symbol::bounds).reduce(|a, b| union(Some(a), b));
         let changed = match brush {
             Brush::Land | Brush::Sea => self.map.paint_land(x, y, radius, brush == Brush::Land).then(|| disc(x, y, radius + nib_render::map::SHORE_REACH)),
             Brush::Rough | Brush::Smooth => self.map.weather(x, y, radius, brush == Brush::Rough).then(|| disc(x, y, radius + nib_render::map::SHORE_REACH)),
-            Brush::Clear => symbols(self.map.clear(x, y, radius)),
-            b if b.scatter().is_some() => symbols(self.map.scatter(b, x, y, radius, DENSITY[size])),
+            Brush::Clear => symbols(self.map.clear(x, y, radius, layer)),
+            b if b.scatter().is_some() => symbols(self.map.scatter(b, x, y, radius, DENSITY[size], layer)),
             b => b.stamp().map(|(kind, size)| {
-                let s = Symbol { kind, x, y, size, variant: (x as i32 ^ y as i32) as u8 };
+                let s = Symbol { kind, x, y, size, variant: (x as i32 ^ y as i32) as u8, layer };
                 self.map.add(s);
                 s.bounds()
             }),
@@ -441,6 +450,40 @@ impl Open {
         }
     }
 
+    /// The ink and its layers from the ink layer into the map.
+    fn keep_ink(&mut self, cx: &AppCx) {
+        self.map.strokes = cx.ink.export_scaled(self.anchor, self.scale());
+        let (layers, current) = cx.ink.layers();
+        self.map.layers = layers.to_vec();
+        self.map.current_layer = current;
+    }
+
+    /// A change from the layer flyout: made to the ink's layers, and
+    /// followed by the symbols on them. If that shows or hides any symbol,
+    /// the map is drawn again and the page flashes.
+    fn layer_op(&mut self, cx: &mut AppCx, op: LayerOp) {
+        let shown = |m: &Map| m.symbols.iter().filter(|s| m.shows(s.layer)).map(|s| (s.x.to_bits(), s.y.to_bits(), s.variant)).collect::<Vec<_>>();
+        let was = shown(&self.map);
+        let (before, before_current) = (cx.ink.layers().0.len(), cx.ink.layers().1);
+        cx.ink.layer_op(op, cx.panel, cx.stride, cx.updates);
+        let (layers, current) = cx.ink.layers();
+        let (layers, current) = (layers.to_vec(), current);
+        match op {
+            LayerOp::Add if layers.len() > before => self.map.layer_added(current),
+            LayerOp::Delete => self.map.layer_deleted(before_current, layers.len() < before),
+            LayerOp::Move(_) if current != before_current => self.map.layers_swapped(before_current, current),
+            _ => {}
+        }
+        self.map.layers = layers;
+        self.map.current_layer = current;
+        self.unsaved = true;
+        if shown(&self.map) != was {
+            self.tiles = Tiles::default();
+            self.at = None;
+            cx.page_turned(true);
+        }
+    }
+
     /// Zoom to `ZOOMS[zoom]` about the middle of the screen: the ink is
     /// loaded again at the new scale, and the whole page flashes.
     fn set_zoom(&mut self, cx: &mut AppCx, zoom: usize) {
@@ -451,11 +494,11 @@ impl Open {
         if cx.ink.take_unsaved(true) {
             self.unsaved = true;
         }
-        self.map.strokes = cx.ink.export_scaled(self.anchor, self.scale());
+        self.keep_ink(cx);
         self.zoom = zoom;
         let s = self.scale();
         self.anchor = (middle.0 - mx * s, middle.1 - my * s);
-        cx.ink.load_scaled(&self.map.strokes, &[Layer::default()], 0, self.anchor, s, None);
+        cx.ink.load_scaled(&self.map.strokes, &self.map.layers, self.map.current_layer, self.anchor, s, None);
         self.tiles = Tiles::default();
         self.at = None;
         self.changed = None;
@@ -481,7 +524,7 @@ impl MapApp {
         // they were endless.
         let anchor = cx.host.canvas_origin();
         let scale = ZOOMS[ZOOM_OPEN];
-        cx.ink.load_scaled(&map.strokes, &[Layer::default()], 0, anchor, scale, None);
+        cx.ink.load_scaled(&map.strokes, &map.layers, map.current_layer, anchor, scale, None);
         cx.ink.set_owner(APP.id);
         let mut open = Open {
             path,
@@ -523,10 +566,23 @@ impl App for MapApp {
         self.load(cx, path);
     }
 
-    /// A new zoom, a drag and what the brush did since the last turn, drawn
-    /// once.
+    /// Layer changes, a new zoom, a drag and what the brush did since the
+    /// last turn, drawn once.
     fn frame(&mut self, cx: &mut AppCx) {
         let Some(open) = &mut self.open else { return };
+        let ops = std::mem::take(&mut *self.layer_ops.borrow_mut());
+        for op in ops.into_iter().filter(|_| self.painting.is_none() && !self.inking) {
+            open.layer_op(cx, op);
+        }
+        // Before the frame is drawn: the flyout's height follows the rows,
+        // and the ink holes are read from it.
+        if cx.ink.take_layers_changed() {
+            let (layers, current) = cx.ink.layers();
+            let g = MapUi::get(cx.ui());
+            g.set_layers(crate::apps::layer_rows(layers));
+            g.set_current_layer(current as i32);
+            g.set_all_layers_visible(layers.iter().all(|l| l.visible));
+        }
         let zoom = (MapUi::get(cx.ui()).get_zoom().max(0) as usize).min(ZOOMS.len() - 1);
         if zoom != open.zoom && self.painting.is_none() && !self.inking {
             open.set_zoom(cx, zoom);
@@ -545,7 +601,7 @@ impl App for MapApp {
             return;
         }
         if ink {
-            open.map.strokes = cx.ink.export_scaled(open.anchor, open.scale());
+            open.keep_ink(cx);
         }
         open.unsaved = false;
         if let Err(e) = cx.host.library.library().save_map(&open.path, &open.map) {
@@ -588,7 +644,7 @@ impl App for MapApp {
                         let brush = if erasing { undo(brush) } else { brush };
                         let (mx, my) = open.to_map(cx, x, y);
                         self.painting = Some((brush, mx, my));
-                        open.dab(brush, mx, my, size, open.scale());
+                        open.dab(brush, mx, my, size, open.scale(), cx.ink.layers().1 as u8);
                     }
                     None => {
                         let tip = Tip { color: INK, brush: BRUSHES[1], size: PEN_SIZES[size], eraser: erasing, select: None };
@@ -609,7 +665,7 @@ impl App for MapApp {
                         let steps = ((x - last.0).hypot(y - last.1) / (radius / 3.0)).floor() as usize;
                         for i in 1..=steps {
                             let t = i as f32 / steps as f32;
-                            open.dab(brush, last.0 + (x - last.0) * t, last.1 + (y - last.1) * t, size, open.scale());
+                            open.dab(brush, last.0 + (x - last.0) * t, last.1 + (y - last.1) * t, size, open.scale(), cx.ink.layers().1 as u8);
                         }
                         if steps > 0 {
                             self.painting = Some((brush, x, y));

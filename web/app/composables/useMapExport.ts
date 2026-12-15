@@ -15,14 +15,25 @@ export function useMapExport() {
   const toast = useToast()
   return async (path: string, scale: number) => {
     const name = `${path.slice(path.lastIndexOf('/') + 1).replace(/\.map$/i, '')}.png`
-    const working = toast.add({ title: `Exporting ${name}…`, icon: 'i-lucide-loader-circle' })
+    // Stays up until it's done: a big map takes a while to draw.
+    const working = toast.add({
+      title: `Exporting ${name}…`,
+      description: 'A large map can take a minute.',
+      icon: 'i-lucide-loader-circle',
+      duration: 0
+    })
     try {
       const png = await api<Blob>('/files/export', { query: { path, scale }, responseType: 'blob' })
       const link = document.createElement('a')
       link.href = URL.createObjectURL(png)
       link.download = name
+      // In the page while clicked (Firefox saves nothing otherwise), and the
+      // address kept until the save has started.
+      document.body.appendChild(link)
       link.click()
-      URL.revokeObjectURL(link.href)
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+      toast.add({ title: `Exported ${name}`, icon: 'i-lucide-check' })
     } catch (err) {
       // The error's body came back as a blob too.
       const data = (err as { data?: unknown }).data

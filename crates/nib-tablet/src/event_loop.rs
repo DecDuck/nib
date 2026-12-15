@@ -568,6 +568,11 @@ impl Ctx<'_> {
 
     /// Render what changed, then show the whole panel with a full refresh.
     fn full_frame(&mut self) {
+        // Called straight after the UI changed (the sleep screen going up):
+        // where ink may show must follow first, or the frame composes the
+        // ink over whatever now covers it.
+        self.s.drawing.set_canvas(self.host.canvas());
+        self.s.drawing.set_holes(self.host.ink_holes());
         self.render();
         self.s.updates.clear();
         // Held live ink goes out with it.

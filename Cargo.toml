@@ -29,6 +29,17 @@ codegen-units = 1
 strip = "symbols"
 debug = false
 
+# Drawing (map exports, previews, PNG) is pixel by pixel: unoptimised it is
+# ten times slower, slow enough that a debug server's map export seems to hang.
+[profile.dev.package.nib-render]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+
 [workspace.dependencies]
 argon2 = "0.6"
 axum = { version = "0.8", features = ["json"] }
